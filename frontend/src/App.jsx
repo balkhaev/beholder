@@ -6,6 +6,7 @@ const errors = {
   out_of_stock: "На складе уже нет нужного количества. Остатки обновлены.",
   cannot_read_magic: "Свитки может покупать только маг.",
   not_enough_gold: "У героя не хватает золота.",
+  balance_limit_exceeded: "В кошельке не хватит места для такой суммы.",
   idempotency_key_reused: "Этот ключ уже занят другим запросом. Новая операция получит новый ключ.",
 };
 
@@ -32,7 +33,7 @@ function purchaseTotal(price, quantity) {
 }
 
 async function getList(path) {
-  const response = await fetch('/api/v1/' + path, { cache: 'no-store' });
+  const response = await fetch('/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error('Не удалось получить данные.');
   const result = await response.json();
   if (!Array.isArray(result)) throw new Error('Неверный формат данных.');
@@ -66,8 +67,23 @@ function ItemMark({ category }) {
   );
 }
 
-function Heading({ index, title }) {
-  return <h2 className="section-title"><span aria-hidden="true">{index}</span>{title}</h2>;
+function Heading({ index, title, id }) {
+  return <h2 id={id} tabIndex={id ? -1 : undefined} className="section-title"><span aria-hidden="true">{index}</span>{title}</h2>;
+}
+
+function ActionNotice({ kind, busy, pending, message, messageKind, send }) {
+  if (messageKind !== kind) return null;
+  return (
+    <div className="action-notice">
+      {busy && <p role="status">Операция выполняется…</p>}
+      {message && <p data-testid="error" role="alert">{message}</p>}
+      {pending && !busy && (
+        <button className="secondary" type="button" data-testid="retry" onClick={() => send(pending)}>
+          Повторить {kind === "order" ? "покупку" : "пополнение"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function App() {
@@ -81,6 +97,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [message, setMessage] = useState("");
+  const [messageKind, setMessageKind] = useState(null);
   const [receipt, setReceipt] = useState(null);
   const [lootResult, setLootResult] = useState(null);
   const [pending, setPending] = useState(null);
@@ -125,6 +142,7 @@ export function App() {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
+    setMessageKind(operation.kind);
     setMessage("");
     setLoadError("");
     try {
@@ -132,6 +150,7 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(operation.payload),
+        signal: AbortSignal.timeout(15000),
       });
       const result = await response.json();
       if (response.status >= 500) throw new Error("unknown outcome");
@@ -175,6 +194,7 @@ export function App() {
     event.preventDefault();
     if (locked || inFlight.current || loadError) return;
     if (!hero || !item || !units) {
+      setMessageKind("order");
       setMessage("Выберите героя и товар и укажите целое количество от 1.");
       return;
     }
@@ -192,6 +212,7 @@ export function App() {
     event.preventDefault();
     if (locked || inFlight.current || loadError) return;
     if (!hero || !amount) {
+      setMessageKind("loot");
       setMessage("Выберите героя и введите положительное целое число монет.");
       return;
     }
@@ -204,32 +225,56 @@ export function App() {
     });
   }
 
+  function selectItem(id) {
+    setItemId(String(id));
+    if (window.matchMedia("(max-width: 760px)").matches) {
+      requestAnimationFrame(() => {
+        const heading = document.getElementById("checkout-heading");
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView({
+          block: "start",
+          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        });
+      });
+    }
+  }
+
   return (
     <div className="page">
       <header className="masthead">
-        <div className="ornament"><EyeMark /></div>
-        <div>
-          <div className="eyebrow">Таверна и торговая лавка</div>
+        <div className="masthead-art" aria-hidden="true" />
+        <div className="masthead-copy">
+          <div className="eyebrow"><span className="ornament"><EyeMark /></span> Книга трактирщика</div>
           <h1>У Одноглазого Бехолдера</h1>
-          <p>Покупки, запасы и золото искателей приключений.</p>
+          <p>Лавка приключенцев: товары, покупки и сдача лута.</p>
         </div>
       </header>
 
       <main className="counter">
+        {loadError && (
+          <section className="feedback" aria-label="Обновление данных">
+            <p role="alert">{loadError}</p>
+            {!pending && <button className="secondary" type="button" disabled={busy || loading} onClick={load}>Обновить список</button>}
+          </section>
+        )}
         <div className="main-column">
           <section className="section shopper">
             <Heading index="01" title="Гость таверны" />
-            <label htmlFor="hero">Выберите героя</label>
-            <select id="hero" data-testid="hero-select" value={heroId} disabled={locked || heroes.length === 0} onChange={(event) => setHeroId(event.target.value)}>
-              {!heroes.length && <option value="">{loading ? "Загрузка…" : "Нет героев"}</option>}
-              {heroes.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
-            </select>
-            {hero && (
-              <div className="hero-details" aria-live="polite">
-                <div className="hero-class"><span>Класс</span><strong>{classes[hero.character_class] || hero.character_class}</strong></div>
-                <div className="balance"><span>На руках</span><strong data-testid="hero-balance">{hero.gold_pieces} gp</strong></div>
+            <div className="guest-fields">
+              <div className="guest-select">
+                <label htmlFor="hero">Выберите героя</label>
+                <select id="hero" data-testid="hero-select" value={heroId} disabled={locked || heroes.length === 0} onChange={(event) => setHeroId(event.target.value)}>
+                  {!heroes.length && <option value="">{loading ? "Загрузка…" : "Нет героев"}</option>}
+                  {heroes.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
+                </select>
               </div>
-            )}
+              {hero && (
+                <div className="hero-details" aria-live="polite">
+                  <div className="hero-class"><span>Класс</span><strong>{classes[hero.character_class] || hero.character_class}</strong></div>
+                  <div className="balance"><span>Баланс</span><strong data-testid="hero-balance">{hero.gold_pieces} gp</strong></div>
+                </div>
+              )}
+            </div>
           </section>
 
           <section className="section menu">
@@ -238,11 +283,11 @@ export function App() {
               <ul className="inventory">
                 {items.map((row) => (
                   <li key={row.id}>
-                    <button className="item" type="button" data-testid={"item-" + row.id} aria-pressed={itemId === String(row.id)} disabled={locked} onClick={() => setItemId(String(row.id))}>
+                    <button className="item" type="button" data-testid={"item-" + row.id} aria-pressed={itemId === String(row.id)} aria-controls="checkout" disabled={locked} onClick={() => selectItem(row.id)}>
                       <span className={"item-icon " + row.category}><ItemMark category={row.category} /></span>
                       <span className="item-title"><strong>{row.name}</strong><small>{categories[row.category] || row.category}</small></span>
-                      <span className="item-stock">Остаток <b data-testid={"stock-" + row.id}>{row.stock}</b></span>
-                      <span className="item-price">{row.price_gp} gp</span>
+                      <span className={"item-stock" + (row.stock <= 2 ? " low" : "")}>Остаток <b data-testid={"stock-" + row.id}>{row.stock}</b></span>
+                      <span className="item-price">{row.price_gp} gp<small>за шт.</small></span>
                     </button>
                   </li>
                 ))}
@@ -252,16 +297,17 @@ export function App() {
         </div>
 
         <div className="aside-column">
-          <section className="section ledger">
-            <Heading index="03" title="Расчёт покупки" />
+          <section id="checkout" className="section ledger" aria-labelledby="checkout-heading">
+            <Heading index="03" title="Расчёт покупки" id="checkout-heading" />
             <form onSubmit={order}>
-              <p className="selection">{item ? item.name : "Выберите товар на складе."}</p>
+              <p className={"selection" + (item ? " has-item" : "")}>{item ? item.name : "Выберите товар на складе."}</p>
               <label htmlFor="quantity">Количество</label>
               <input id="quantity" data-testid="order-quantity" type="number" min="1" step="1" required value={quantity} disabled={locked} onChange={(event) => setQuantity(event.target.value)} />
               <p className="hint">{units >= 3 && item ? "Применена скидка 10%." : "От трёх единиц одного товара: скидка 10%."}</p>
               <div className="estimate"><span>Предварительно</span><strong data-testid="order-total">{estimated !== null ? estimated.toString() + " gp" : "—"}</strong></div>
               <button className="primary" data-testid="order-submit" type="submit" disabled={locked || !!loadError || !item || !hero || !units}>Подтвердить покупку</button>
             </form>
+            <ActionNotice kind="order" {...{ busy, pending, message, messageKind, send }} />
             {receipt && (
               <div className="receipt" role="status">
                 <span className="receipt-badge">Оплачено</span>
@@ -278,22 +324,14 @@ export function App() {
               <input id="earned" data-testid="loot-amount" type="number" min="1" step="1" required placeholder="Например, 12" value={earned} disabled={locked} onChange={(event) => setEarned(event.target.value)} />
               <button data-testid="loot-submit" className="secondary" type="submit" disabled={locked || !!loadError || !hero || !amount}>Пополнить кошелёк</button>
             </form>
+            <ActionNotice kind="loot" {...{ busy, pending, message, messageKind, send }} />
             {lootResult && <p className="loot-result" role="status">{lootResult.heroName}: начислено {lootResult.gold_earned} gp.</p>}
           </section>
         </div>
 
-        {(busy || message || loadError) && (
-          <section className="feedback" aria-label="Состояние операций">
-            {busy && <p role="status">Операция выполняется…</p>}
-            {message && <p data-testid="error" role="alert">{message}</p>}
-            {pending && <button className="secondary" type="button" data-testid="retry" disabled={busy} onClick={() => send(pending)}>Повторить {pending.kind === "order" ? "покупку" : "пополнение"}</button>}
-            {loadError && <p role="alert">{loadError}</p>}
-            {loadError && !pending && <button className="secondary" type="button" disabled={busy || loading} onClick={load}>Обновить список</button>}
-          </section>
-        )}
       </main>
 
-      <footer><span aria-hidden="true">✦</span> Книгу расчётов держите ближе к себе, чем кошелёк.</footer>
+      <footer><span aria-hidden="true">✦</span> «У Одноглазого Бехолдера» · Книга трактирщика</footer>
     </div>
   );
 }

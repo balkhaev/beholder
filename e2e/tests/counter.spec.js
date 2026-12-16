@@ -133,3 +133,115 @@ test("чужая покупка меняет остаток: после 409 ме
   await expect(page.getByTestId(`stock-${potion.id}`)).toHaveText(String(potion.stock - 1));
   expect(await rows(request, HEROES)).toContainEqual(hero);
 });
+
+test("недостаток золота показан трактирщику, баланс и остаток не меняются", async ({ page, request }) => {
+  const { hero, menu } = await serve(page, request, "wizard");
+  const scroll = menu.find((row) => row.category === "scroll");
+  await order(page, scroll, scroll.stock);
+  const total = scroll.price_gp * scroll.stock;
+  const price = scroll.stock >= 3 ? Math.ceil(total * 9 / 10) : total;
+  expect(price).toBeGreaterThan(hero.gold_pieces);
+  const response = await submit(page);
+  expect(response.status()).toBe(400);
+  expect(await response.json()).toMatchObject({ error: "not_enough_gold" });
+  await expect(page.getByRole("alert")).toContainText("не хватает золота");
+  await expect(page.getByTestId("receipt-total")).not.toBeVisible();
+  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, MENU)).toContainEqual(scroll);
+});
+
+test("пока запрос выполняется, обе формы не позволяют повторную отправку", async ({ page, request }) => {
+  const { hero, menu } = await serve(page, request, "fighter");
+  const potion = menu.find((row) => row.category === "potion");
+  const path = `${HEROES}/${hero.id}/loot`;
+  let release;
+  const paused = new Promise((resolve) => { release = resolve; });
+  await page.route(path, async (route) => {
+    await paused;
+    await route.continue();
+  });
+  const launched = page.waitForRequest((request) => new URL(request.url()).pathname === path);
+  await order(page, potion, 1);
+  await expect(page.getByTestId("order-submit")).toBeEnabled();
+  await page.getByTestId("loot-amount").fill("3");
+  await page.getByTestId("loot-submit").click();
+  try {
+    await launched;
+    await expect(page.getByText("Операция выполняется…", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("order-submit")).toBeDisabled();
+    await expect(page.getByTestId("loot-submit")).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces + 3} gp`);
+  await expect(page.getByTestId("order-submit")).toBeEnabled();
+});
+
+test.describe("узкий экран", () => {
+  test.use({ viewport: { width: 320, height: 720 } });
+
+  test("пустой склад обозначен, форма покупки недоступна", async ({ page }) => {
+    // All purchase/stock tests above use the real API. Here we set just the
+    // visual state without emptying the fixture for tests run after this one.
+    await page.route(MENU, (route) => route.fulfill({ json: [] }));
+    await page.goto("/");
+    await expect(page.getByText("Склад пуст.", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("order-submit")).toBeDisabled();
+    await expect(page.getByLabel("Выберите героя")).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  });
+});
+
+test("тайм-аут после записи на сервере оставляет тот же заказ для безопасного повтора", async ({ page, request }) => {
+  // Shorten only the first order deadline in this page, not production
+  // timeouts, GET calls, or the real browser abort mechanism.
+  await page.addInitScript(() => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    let shorten = true;
+    AbortSignal.timeout = (milliseconds) => {
+      if (milliseconds !== 15000 || !shorten) return nativeTimeout(milliseconds);
+      shorten = false;
+      return nativeTimeout(1000);
+    };
+  });
+
+  const { hero, menu } = await serve(page, request, "rogue");
+  const potion = menu.find((row) => row.category === "potion");
+  const payloads = [];
+  let release;
+  let committed;
+  const withheld = new Promise((resolve) => { release = resolve; });
+  const firstStatus = new Promise((resolve) => { committed = resolve; });
+  await page.route(ORDERS, async (route) => {
+    payloads.push(route.request().postDataJSON());
+    if (payloads.length !== 1) return route.continue();
+    try {
+      const response = await route.fetch();
+      committed(response.status());
+      await withheld;
+    } catch (error) {
+      committed(String(error));
+    } finally {
+      // The browser has already aborted its fetch by the time the test releases this.
+      await route.abort().catch(() => {});
+    }
+  });
+
+  await order(page, potion, 1);
+  await page.getByTestId("order-submit").click();
+  try {
+    expect(await firstStatus).toBe(201);
+    await expect(page.getByTestId("retry")).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole("alert")).toContainText("Ответ не получен");
+    await expect(page.getByTestId("order-submit")).toBeDisabled();
+    await page.getByTestId("retry").click();
+    await expect(page.getByTestId("receipt-total")).toHaveText(`${potion.price_gp} gp`);
+    await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces - potion.price_gp} gp`);
+    await expect(page.getByTestId(`stock-${potion.id}`)).toHaveText(String(potion.stock - 1));
+    expect(payloads).toHaveLength(2);
+    expect(payloads[0].idempotency_key).toBeTruthy();
+    expect(payloads[1]).toEqual(payloads[0]);
+  } finally {
+    release();
+  }
+});
