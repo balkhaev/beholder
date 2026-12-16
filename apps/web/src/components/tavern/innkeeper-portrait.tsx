@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { controlAt, makeFlight, protectedTarget, type FlightPhase } from "./innkeeper-flight";
+import { clearGrabTarget, controlAt, makeFlight, protectedTarget, type FlightPhase } from "./innkeeper-flight";
 import type { InnkeeperMotion, InnkeeperRenderer } from "./innkeeper-renderer";
 import "./innkeeper-portrait.css";
 
@@ -78,7 +78,9 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     let hovered: ReturnType<typeof controlAt>;
     let hoverTimer = 0;
     let roamTimer = 0;
-    let sweep = 0;
+    let grabPointer: number | undefined;
+    let ignoredDropTarget: HTMLElement | undefined;
+    let suppressedClick: { id: number; x: number; y: number; until: number } | undefined;
     let cancelIdle: (() => void) | undefined;
     let context: WebGL2RenderingContext | null = null;
     const liveTab = () => focused && document.visibilityState === "visible" && !abort.signal.aborted;
@@ -100,12 +102,12 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
 
     function roamAfter(delay: number) {
       clearTimeout(roamTimer);
-      if (!active() || !drawn || unavailable || hovered) return;
+      if (!active() || !drawn || unavailable || hovered || grabPointer !== undefined) return;
       roamTimer = window.setTimeout(() => {
-        if (!active() || hovered) return;
-        engine.current?.aim(0, 0);
-        flight.drift();
-        roamAfter(3650 + (sweep++ % 3) * 650);
+        if (!active() || hovered || grabPointer !== undefined) return;
+        const stop = flight.drift();
+        engine.current?.aim(stop?.x ?? 0, stop?.y ?? 0);
+        roamAfter(stop?.dwell ?? 1750);
       }, delay);
     }
 
@@ -127,6 +129,7 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     function recheck() {
       if (!active()) {
         wasActive = false;
+        endGrab(undefined, true);
         clearTimeout(hoverTimer);
         clearTimeout(roamTimer);
         hovered = undefined;
@@ -147,16 +150,31 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       const wasProtected = pointerProtected;
       pointerProtected = protectedTarget(node);
       if (pointerProtected || wasProtected) recheck();
-      if (active() && drawn && !unavailable) setHover(controlAt(node));
+      if (active() && drawn && !unavailable) {
+        const next = controlAt(node);
+        // Ending capture can synthesize pointerover on the control underneath
+        // the drop. Don't turn that into a new hover and cancel the return leg.
+        if (ignoredDropTarget && next?.node === ignoredDropTarget) return;
+        ignoredDropTarget = undefined;
+        setHover(next);
+      }
     }
     function pointerOver(event: PointerEvent) {
-      if (event.pointerType === "mouse") pointerTarget(event.target);
+      if (event.pointerType === "mouse" && grabPointer === undefined) pointerTarget(event.target);
     }
     function pointerOut(event: PointerEvent) {
-      if (event.pointerType === "mouse") pointerTarget(event.relatedTarget);
+      if (event.pointerType === "mouse" && grabPointer === undefined) pointerTarget(event.relatedTarget);
     }
     function click(event: MouseEvent) {
-      if (!event.isTrusted || event.button !== 0 || !active() || !drawn || unavailable) return;
+      if (event.isTrusted && event.detail > 0 && suppressedClick && performance.now() <= suppressedClick.until &&
+          ("pointerId" in event ? event.pointerId === suppressedClick.id
+            : Math.hypot(event.clientX - suppressedClick.x, event.clientY - suppressedClick.y) < 8)) {
+        suppressedClick = undefined;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!event.isTrusted || event.button !== 0 || !active() || !drawn || unavailable || grabPointer !== undefined) return;
       const hit = controlAt(event.target);
       if (!hit) return;
       approach(hit.node);
@@ -164,6 +182,63 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       // Selection, quantity, purchases, loot, and confirmed reset react to
       // their real app events rather than the fact that a button was pressed.
     }
+    function beginGrab(event: PointerEvent) {
+      suppressedClick = undefined;
+      ignoredDropTarget = undefined;
+      if (!event.isTrusted || !event.isPrimary || event.pointerType !== "mouse" || event.button !== 0 ||
+          grabPointer !== undefined || !active() || !drawn || flightPhase === "hidden" ||
+          !clearGrabTarget(event.target) || !engine.current?.hits(event.clientX, event.clientY)) return;
+      // The layer never participates in ordinary hit-testing. Capture is only
+      // requested after the real mesh hit, and only for this left-mouse drag.
+      try { overlay!.setPointerCapture(event.pointerId); } catch { return; }
+      grabPointer = event.pointerId;
+      clearTimeout(hoverTimer);
+      clearTimeout(roamTimer);
+      hovered = undefined;
+      document.documentElement.dataset.beholderGrab = "";
+      flight.grab({ x: event.clientX, y: event.clientY }, canvas!.getBoundingClientRect());
+      engine.current.aim(0, 0);
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    function drag(event: PointerEvent) {
+      if (event.pointerId !== grabPointer) return;
+      const outside = event.clientX < 0 || event.clientY < 0 || event.clientX >= innerWidth || event.clientY >= innerHeight;
+      pointerProtected = protectedTarget(document.elementFromPoint(event.clientX, event.clientY));
+      if (outside || pointerProtected || !(event.buttons & 1)) {
+        endGrab(event, outside || pointerProtected);
+        return;
+      }
+      flight.drag({ x: event.clientX, y: event.clientY });
+      event.preventDefault();
+    }
+    function endGrab(event?: PointerEvent, cancel = false) {
+      if (grabPointer === undefined || (event && event.pointerId !== grabPointer)) return;
+      const id = grabPointer;
+      grabPointer = undefined;
+      delete document.documentElement.dataset.beholderGrab;
+      if (event) {
+        suppressedClick = { id, x: event.clientX, y: event.clientY, until: performance.now() + 450 };
+        ignoredDropTarget = controlAt(document.elementFromPoint(event.clientX, event.clientY))?.node;
+      }
+      if (cancel) {
+        if (!active()) wasActive = false;
+        flight.hide();
+      } else flight.release();
+      roamAfter(cancel ? 420 : 580);
+      if (overlay!.hasPointerCapture(id)) overlay!.releasePointerCapture(id);
+    }
+    function release(event: PointerEvent) {
+      if (event.pointerId !== grabPointer) return;
+      endGrab(event);
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    function cancel(event: PointerEvent) { endGrab(event, true); }
+    function pressed(event: KeyboardEvent) {
+      if (event.key === "Escape" && grabPointer !== undefined) endGrab(undefined, true);
+    }
+
     function blur() {
       focused = false;
       recheck();
@@ -253,6 +328,12 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     document.addEventListener("close", protectionChanged, true);
     window.addEventListener("pointerover", pointerOver, { passive: true });
     window.addEventListener("pointerout", pointerOut, { passive: true });
+    window.addEventListener("pointerdown", beginGrab, true);
+    window.addEventListener("pointermove", drag, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", cancel, true);
+    overlay.addEventListener("lostpointercapture", cancel);
+    window.addEventListener("keydown", pressed);
     window.addEventListener("scroll", recheck, { passive: true });
     window.addEventListener("resize", recheck);
     window.addEventListener("blur", blur);
@@ -260,6 +341,7 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     visibility();
     return () => {
       abort.abort();
+      endGrab(undefined, true);
       cancelIdle?.();
       clearTimeout(hoverTimer);
       clearTimeout(roamTimer);
@@ -271,6 +353,12 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       document.removeEventListener("close", protectionChanged, true);
       window.removeEventListener("pointerover", pointerOver);
       window.removeEventListener("pointerout", pointerOut);
+      window.removeEventListener("pointerdown", beginGrab, true);
+      window.removeEventListener("pointermove", drag, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", cancel, true);
+      overlay.removeEventListener("lostpointercapture", cancel);
+      window.removeEventListener("keydown", pressed);
       window.removeEventListener("scroll", recheck);
       window.removeEventListener("resize", recheck);
       window.removeEventListener("blur", blur);

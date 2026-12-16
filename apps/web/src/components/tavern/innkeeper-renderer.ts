@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, DirectionalLight, Euler, HemisphereLight, Material, MathUtils, Matrix4, Mesh,
-  Object3D, PerspectiveCamera, Quaternion, Scene, Texture, WebGLRenderer, type BufferGeometry,
+  Object3D, PerspectiveCamera, Quaternion, Raycaster, Scene, Texture, Vector2, WebGLRenderer, type BufferGeometry,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
@@ -8,6 +8,7 @@ import type { FlightMotion } from "./innkeeper-flight";
 
 export type InnkeeperMotion = "selected" | "guest" | "measure" | "inspect" | "caution" | "refresh" | "paid" | "loot" | "reset" | "error";
 export type InnkeeperRenderer = {
+  hits(x: number, y: number): boolean;
   aim(x: number, y: number): void;
   drive: FlightMotion;
   react(kind: InnkeeperMotion, at: number): void;
@@ -133,6 +134,10 @@ export async function makeInnkeeper({
     const plinth = model.getObjectByName("PlinthPivot");
     if (plinth) plinth.visible = false;
     batchRig([body.node, gaze.node, ...stalks.map(stalk => stalk.node)]);
+    const hittable: Mesh[] = [];
+    body.node.traverseVisible(node => { if (node instanceof Mesh) hittable.push(node); });
+    const ray = new Raycaster();
+    const rayPoint = new Vector2();
     renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true, powerPreference: "low-power" });
 
     const scene = new Scene();
@@ -307,6 +312,17 @@ export async function makeInnkeeper({
     window.addEventListener("resize", resize);
     resize();
     return {
+      hits(clientX, clientY) {
+        if (!visible || !displayed || disposed) return false;
+        const rect = canvas.getBoundingClientRect();
+        const x = (clientX - rect.left) / rect.width;
+        const y = (clientY - rect.top) / rect.height;
+        if (!(x > 0 && x < 1 && y > 0 && y < 1)) return false;
+        // Exact ray/triangle intersection: transparent buffer and the hidden
+        // display plinth don't become an invisible drag target.
+        ray.setFromCamera(rayPoint.set(x * 2 - 1, 1 - y * 2), camera);
+        return ray.intersectObjects(hittable, false).length > 0;
+      },
       aim(nextX, nextY) {
         aimX = clamp(nextX, -1, 1);
         aimY = clamp(nextY, -1, 1);
