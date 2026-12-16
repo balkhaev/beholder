@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { describeTavernError, type TavernErrorInfo } from "./tavern-errors";
 import {
-  getList, idempotencyKey, integer, lootPrecheck, orderPrecheck, purchaseTotal,
+  firstPurchasableItem, getList, idempotencyKey, integer, lootPrecheck, orderPrecheck, purchaseTotal,
   type ActivityEntry, type Hero, type Item, type Lists, type LootReceipt,
   type Operation, type OrderReceipt,
 } from "./tavern-model";
@@ -54,6 +54,8 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [innkeeperCue, setInnkeeperCue] = useState<InnkeeperCue | null>(null);
   const seenReceipts = useRef(new Set<string>());
+  const defaultSelection = useRef<"initial" | "reset" | null>("initial");
+  const resetRecovery = useRef<HTMLDivElement>(null);
   const dismissToast = useCallback((key: string) => setToast(current => current?.key === key ? null : current), []);
   const [pending, setPending] = useState<Operation | null>(null);
   const inFlight = useRef(false);
@@ -79,15 +81,27 @@ export function App() {
       scope === "adventurers" ? undefined : getList("menu", context),
     ] as const);
     // Keep the current counter together until both requested reads settle.
-    if (nextHeroes.status === "fulfilled" && nextHeroes.value) {
-      const list = nextHeroes.value;
-      setHeroes(list);
-      setHeroId(selected => list.some(row => String(row.id) === selected) ? selected : list[0] ? String(list[0].id) : "");
+    const heroRows = nextHeroes.status === "fulfilled" ? nextHeroes.value : undefined;
+    const menuRows = nextItems.status === "fulfilled" ? nextItems.value : undefined;
+    const selection = defaultSelection.current;
+    if (selection && heroRows && menuRows) {
+      const guest = (selection === "initial" ? heroRows.find(row => String(row.id) === heroId) : undefined) ?? heroRows[0];
+      const first = firstPurchasableItem(guest, menuRows);
+      defaultSelection.current = null;
+      setHeroes(heroRows);
+      setHeroId(guest ? String(guest.id) : "");
+      setItems(menuRows);
+      setItemId(first ? String(first.id) : "");
+      setQuantity("1");
+      return;
     }
-    if (nextItems.status === "fulfilled" && nextItems.value) {
-      const list = nextItems.value;
-      setItems(list);
-      setItemId(selected => list.some(row => String(row.id) === selected) ? selected : "");
+    if (heroRows) {
+      setHeroes(heroRows);
+      setHeroId(selected => heroRows.some(row => String(row.id) === selected) ? selected : heroRows[0] ? String(heroRows[0].id) : "");
+    }
+    if (menuRows) {
+      setItems(menuRows);
+      setItemId(selected => menuRows.some(row => String(row.id) === selected) ? selected : "");
     }
     if (nextHeroes.status === "rejected" || nextItems.status === "rejected") throw new Error("refresh failed");
   }
@@ -98,9 +112,7 @@ export function App() {
     setMessages(noMessages);
     setLoadError(null);
     setNeedsRefresh(false);
-    setItemId("");
-    setHeroId("");
-    setQuantity("1");
+    defaultSelection.current = "reset";
     setEarned("");
     setLootSubmitAttempted(false);
     setToast({ key: "reset-" + key, title: "Демо сброшено", message: "Балансы и остатки возвращены к исходным." });
@@ -258,6 +270,7 @@ export function App() {
   }
 
   function changeHero(id: string) {
+    if (defaultSelection.current === "reset") defaultSelection.current = "initial";
     setHeroId(id);
     if (!needsRefresh) setMessages(noMessages);
   }
@@ -274,6 +287,7 @@ export function App() {
   }
 
   function selectItem(id: number) {
+    defaultSelection.current = null;
     if (itemId !== String(id)) changeQuantity("1");
     setItemId(String(id));
     const selected = items.find(row => row.id === id);
@@ -316,7 +330,13 @@ export function App() {
 
   return (
     <div className="page">
-      <TavernHeader actions={<TracePanel />} innkeeperCue={innkeeperCue} />
+      <TavernHeader innkeeperCue={innkeeperCue} actions={<>
+        <div className="masthead-reset-slot">
+          <DemoReset reset={reset} disabled={operationLocked || !!loadError || needsRefresh} recoveryTarget={resetRecovery} />
+        </div>
+        <TracePanel />
+      </>} />
+      <div ref={resetRecovery} className="demo-reset-recovery" data-testid="demo-reset-recovery" tabIndex={-1} />
       <p className="visually-hidden" role="status" aria-atomic="true">{announcement}</p>
       <main className="counter">
         {loadError && <GlobalNotice info={loadError} disabled={locked} busyAction={loadSource === "global" ? "refresh" : undefined} onRefresh={() => { void load("global"); }} />}
@@ -331,11 +351,7 @@ export function App() {
         <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
             disabled={formsDisabled || !!lootIssue} busy={activeOperation?.kind === "loot" && activeOperation.attempt === "submit"} notice={operationNotice("loot")}
             onAmountChange={changeLoot} onSubmit={loot} />
-        <ActivityLog entries={entries} footer={
-          reset.enabled || reset.notice || reset.running || reset.pending
-            ? <DemoReset reset={reset} disabled={operationLocked || !!loadError || needsRefresh} />
-            : undefined
-        } />
+        <ActivityLog entries={entries} />
       </main>
       <SuccessToast toast={toast} onDismiss={dismissToast} />
       <footer><span aria-hidden="true">✦</span> «У Одноглазого Бехолдера» · Книга трактирщика</footer>

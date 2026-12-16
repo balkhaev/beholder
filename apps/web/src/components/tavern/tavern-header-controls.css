@@ -1,0 +1,62 @@
+/* Give the two work controls their own rail; the live mascot keeps an exact host box. */
+.masthead.masthead-with-controls:has(.innkeeper-portrait) {
+  grid-template-columns: minmax(0, 1fr) clamp(108px, 13vw, 165px) max-content;
+  container-type: inline-size;
+}
+.masthead.masthead-with-controls:has(.innkeeper-portrait) .masthead-copy { padding-inline-end: 4px; }
+.masthead-with-controls > .innkeeper-portrait {
+  position: relative; inset: auto; align-self: stretch; width: 100%; min-width: 0;
+}
+.masthead-with-controls .masthead-actions {
+  display: flex; align-items: center; gap: 7px; margin-inline: 5px 14px;
+}
+/* Reserve the rail even before the permission response so the live portrait never relocates late. */
+.masthead-reset-slot { flex: 0 0 84px; inline-size: 84px; }
+.demo-reset-trigger {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid #947050;
+  border-radius: 7px;
+  background: #2c2016ed;
+  color: #ffdbaf;
+  font-size: .79rem;
+  font-weight: 720;
+  white-space: nowrap;
+}
+.demo-reset-trigger:hover:not(:disabled) { background: #513420; color: #ffe8c9; }
+.demo-reset-trigger:disabled { opacity: .63; }
+.demo-reset-recovery:empty { display: none; }
+.demo-reset-recovery:not(:empty) { max-width: 480px; margin: 0 0 12px; }
+
+@media (min-width: 761px) {
+  .masthead.masthead-with-controls h1 { font-size: clamp(1.43rem, 4.25cqi, 3.1rem); }
+}
+@media (max-width: 760px) {
+  .masthead.masthead-with-controls:has(.innkeeper-portrait) {
+    grid-template-columns: minmax(0, 1fr) clamp(46px, 14vw, 95px) max-content;
+    min-height: 77px;
+  }
+  .masthead-with-controls .masthead-actions { gap: 5px; margin-inline: 3px 8px; }
+  .masthead-reset-slot { flex-basis: 76px; inline-size: 76px; }
+  .masthead-with-controls .demo-reset-trigger { padding-inline: 4px; }
+  /* Leave both masthead controls clickable under the fixed mobile receipt. */
+  .page:has(.masthead .demo-reset-trigger) .success-toast {
+    right: max(calc(clamp(13px, 3.5vw, 35px) + 136px), env(safe-area-inset-right));
+  }
+}
+@media (max-width: 440px) {
+  .masthead.masthead-with-controls:has(.innkeeper-portrait) h1 { font-size: clamp(1.03rem, 4.65vw, 1.28rem); }
+  .masthead-with-controls .ornament { display: none; }
+  .masthead-with-controls h1 span { white-space: nowrap; }
+  .masthead-with-controls .eyebrow { font-size: .55rem; letter-spacing: .09em; }
+  .page:has(.masthead .demo-reset-trigger) .success-toast { padding: 5px 6px; gap: 4px; }
+  .page:has(.masthead .demo-reset-trigger) .toast-check { display: none; }
+  .page:has(.masthead .demo-reset-trigger) .toast-close { width: 23px; }
+  .page:has(.masthead .demo-reset-trigger) .toast-journal { font-size: .69rem; }
+}
+@media (max-width: 350px) {
+  .masthead.masthead-with-controls:has(.innkeeper-portrait) { grid-template-columns: minmax(0, 1fr) 40px max-content; }
+  .masthead-reset-slot { flex-basis: 68px; inline-size: 68px; }
+  .masthead-with-controls .demo-reset-trigger { font-size: .72rem; }
+}

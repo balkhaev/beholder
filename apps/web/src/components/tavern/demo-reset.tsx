@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { DemoResetNotice, DemoResetState } from "../../use-demo-reset";
 import { AsyncActionButton } from "./async-action-button";
 
@@ -11,17 +12,21 @@ function ResetNotice({ notice }: { notice: DemoResetNotice }) {
   );
 }
 
-export function DemoReset({ reset, disabled }: { reset: DemoResetState; disabled: boolean }) {
+export function DemoReset({ reset, disabled, recoveryTarget }: {
+  reset: DemoResetState; disabled: boolean; recoveryTarget: RefObject<HTMLDivElement | null>;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const retryInDialog = useRef<HTMLButtonElement>(null);
-  const retryInFooter = useRef<HTMLButtonElement>(null);
+  const retryInRecovery = useRef<HTMLButtonElement>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const wasRunning = useRef(false);
 
   function restoreFocus() {
-    (retryInFooter.current ?? trigger.current ?? document.getElementById("activity-heading"))?.focus({ preventScroll: true });
+    const recovery = recoveryTarget.current?.firstElementChild ? recoveryTarget.current : null;
+    const availableTrigger = trigger.current && !trigger.current.disabled ? trigger.current : null;
+    (retryInRecovery.current ?? availableTrigger ?? recovery ?? document.getElementById("activity-heading"))?.focus({ preventScroll: true });
   }
 
   useEffect(() => {
@@ -52,19 +57,19 @@ export function DemoReset({ reset, disabled }: { reset: DemoResetState; disabled
     <div className="demo-reset">
       {reset.enabled && (
         <button ref={trigger} className="demo-reset-trigger" data-testid="demo-reset-trigger" type="button"
-          disabled={disabled || reset.running || reset.pending} onClick={open}>
-          Сбросить демо
+          aria-haspopup="dialog" title="Сбросить демо" disabled={disabled || reset.running || reset.pending} onClick={open}>
+          Сбросить
         </button>
       )}
-      {!dialogOpen && reset.notice && (
+      {!dialogOpen && reset.notice && recoveryTarget.current && createPortal(
         <div className="demo-reset-warning">
           <ResetNotice notice={reset.notice} />
           {reset.pending && (
-            <AsyncActionButton ref={retryInFooter} className="secondary" data-testid="demo-reset-retry" busy={reset.running} onClick={reset.retry}>
+            <AsyncActionButton ref={retryInRecovery} className="secondary" data-testid="demo-reset-retry" busy={reset.running} onClick={reset.retry}>
               Повторить сброс
             </AsyncActionButton>
           )}
-        </div>
+        </div>, recoveryTarget.current,
       )}
       <dialog ref={dialog} className="demo-reset-dialog" aria-labelledby="demo-reset-heading" aria-describedby="demo-reset-description"
         onCancel={event => { if (reset.running) event.preventDefault(); }}

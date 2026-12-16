@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { InnkeeperPortrait, type InnkeeperCue } from "./innkeeper-portrait";
+import "./tavern-header-controls.css";
 
 function EyeMark() {
   return (
@@ -16,13 +17,13 @@ function EyeMark() {
 
 export function TavernHeader({ actions, innkeeperCue }: { actions?: ReactNode; innkeeperCue: InnkeeperCue | null }) {
   return (
-    <header className="masthead">
+    <header className="masthead masthead-with-controls">
       <div className="masthead-art" aria-hidden="true" />
       <div className="masthead-copy">
         <span className="ornament"><EyeMark /></span>
         <div>
           <div className="eyebrow">Книга трактирщика</div>
-          <h1>У Одноглазого Бехолдера</h1>
+          <h1><span>У Одноглазого</span> Бехолдера</h1>
         </div>
       </div>
       <InnkeeperPortrait cue={innkeeperCue} />

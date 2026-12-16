@@ -75,6 +75,11 @@ export function orderPrecheck({ hero, item, units, estimated }: { hero?: Hero; i
   return null;
 }
 
+export function firstPurchasableItem(hero: Hero | undefined, items: readonly Item[]) {
+  if (!hero) return undefined;
+  return items.find(item => !orderPrecheck({ hero, item, units: 1, estimated: purchaseTotal(item.price_gp, 1) }));
+}
+
 export function lootPrecheck({ hero, amount }: { hero?: Hero; amount: number | null }): Issue | null {
   if (!hero) return { title: "Нужен покупатель", message: "Выберите героя." };
   if (!amount) return { title: "Проверьте сумму", field: "earned", message: "Введите положительное целое число монет." };
