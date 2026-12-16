@@ -11,15 +11,17 @@ interactive spec at `/docs` and machine-readable spec at `/openapi.json`.
 | `POST /api/v1/adventurers/{adventurer_id}/loot` with `{idempotency_key, gold_earned}` | `200 {id, adventurer_id, gold_earned, gold_pieces}` |
 | `GET /healthz` | `200 {"status":"ok"}` when PostgreSQL and the application schema are available |
 
-IDs, quantity and gold earned are positive integers. The idempotency key is a
+IDs, quantity and gold earned are positive integers. The request body is
+limited to 8 KiB (`413` for oversized requests). The idempotency key is a
 nonblank string of up to 255 characters (clients can use a UUID). Valid keys
 are global across both POST endpoints. Retrying the same method, path and
 validated JSON payload with the same key returns the saved HTTP status and
 body, including deterministic business errors. Reusing the key for anything
-else returns `409 idempotency_key_reused`. A server failure rolls the
-transaction back and is not recorded as the result, so retrying the original
-intent with the same key is safe. Validation failures (`422`) are not
-business operations and do not claim a key.
+else returns `409 idempotency_key_reused`. Failures before commit roll the transaction back and are not saved as receipts.
+If a response is lost, or the database is temporarily unavailable (`503`),
+retry the same intent with the same key. If the operation did commit, the
+saved receipt is returned. Validation failures (`422`) and oversized
+requests (`413`) do not claim a key.
 
 Business errors have shape `{"error":"code","message":"human-readable text"}`.
 For an order, stock is checked first (`409 out_of_stock`), then scroll

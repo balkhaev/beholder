@@ -50,8 +50,41 @@ test("покупка со скидкой показывает чек и обно
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(started);
 });
 
-test("воин не может купить свиток: ошибка показана, деньги и товар на месте", async ({ page, request }) => {
+function observeWrites(page) {
+  const requests = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") requests.push(new URL(request.url()).pathname);
+  });
+  return requests;
+}
+
+async function changeShownHeroes(page, alter) {
+  // Alter only the roster shown to the browser; real orders still hit PostgreSQL.
+  await page.route(HEROES, async (route) => {
+    const response = await route.fetch();
+    const heroes = await response.json();
+    await route.fulfill({ response, json: alter(heroes) });
+  });
+}
+
+test("воину показан запрет на свиток до отправки, деньги и товар на месте", async ({ page, request }) => {
   const { hero, menu } = await serve(page, request, "fighter");
+  const writes = observeWrites(page);
+  const scroll = menu.find((row) => row.category === "scroll");
+  await order(page, scroll, 1);
+  await expect(page.getByTestId("order-validation")).toContainText("Свитки может покупать только маг");
+  await expect(page.getByTestId("order-submit")).toBeDisabled();
+  await expect(page.getByTestId("receipt-total")).not.toBeVisible();
+  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, MENU)).toContainEqual(scroll);
+  expect(writes).toEqual([]);
+});
+
+test("неверный класс в показанных данных не отменяет серверный запрет на свиток", async ({ page, request }) => {
+  const fighter = (await rows(request, HEROES)).find((row) => row.character_class === "fighter");
+  await changeShownHeroes(page, (rows) => rows.map((row) =>
+    row.id === fighter.id ? { ...row, character_class: "wizard" } : row));
+  const { menu } = await serve(page, request, "fighter");
   const scroll = menu.find((row) => row.category === "scroll");
   await order(page, scroll, 1);
   const response = await submit(page);
@@ -59,7 +92,7 @@ test("воин не может купить свиток: ошибка пока�
   expect(await response.json()).toMatchObject({ error: "cannot_read_magic" });
   await expect(page.getByRole("alert")).toContainText("Свитки может покупать только маг");
   await expect(page.getByTestId("receipt-total")).not.toBeVisible();
-  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, HEROES)).toContainEqual(fighter);
   expect(await rows(request, MENU)).toContainEqual(scroll);
 });
 
@@ -134,20 +167,69 @@ test("чужая покупка меняет остаток: после 409 ме
   expect(await rows(request, HEROES)).toContainEqual(hero);
 });
 
-test("недостаток золота показан трактирщику, баланс и остаток не меняются", async ({ page, request }) => {
+test("недостаток золота показан до отправки и не меняет ни баланс, ни запас", async ({ page, request }) => {
   const { hero, menu } = await serve(page, request, "wizard");
+  const writes = observeWrites(page);
   const scroll = menu.find((row) => row.category === "scroll");
   await order(page, scroll, scroll.stock);
   const total = scroll.price_gp * scroll.stock;
   const price = scroll.stock >= 3 ? Math.ceil(total * 9 / 10) : total;
   expect(price).toBeGreaterThan(hero.gold_pieces);
+  await expect(page.getByTestId("order-validation")).toContainText("не хватает золота");
+  await expect(page.getByTestId("order-submit")).toBeDisabled();
+  await expect(page.getByTestId("receipt-total")).not.toBeVisible();
+  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, MENU)).toContainEqual(scroll);
+  expect(writes).toEqual([]);
+});
+
+test("завышенный остаток кошелька в интерфейсе не отменяет серверную проверку", async ({ page, request }) => {
+  const wizard = (await rows(request, HEROES)).find((row) => row.character_class === "wizard");
+  const shownBalance = 1000;
+  await changeShownHeroes(page, (rows) => rows.map((row) =>
+    row.id === wizard.id ? { ...row, gold_pieces: shownBalance } : row));
+  const menu = await rows(request, MENU);
+  await page.goto("/");
+  await page.getByTestId("hero-select").selectOption(String(wizard.id));
+  await expect(page.getByTestId("hero-balance")).toHaveText(`${shownBalance} gp`);
+  const scroll = menu.find((row) => row.category === "scroll");
+  await order(page, scroll, scroll.stock);
   const response = await submit(page);
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: "not_enough_gold" });
   await expect(page.getByRole("alert")).toContainText("не хватает золота");
   await expect(page.getByTestId("receipt-total")).not.toBeVisible();
-  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, HEROES)).toContainEqual(wizard);
   expect(await rows(request, MENU)).toContainEqual(scroll);
+});
+
+test("недопустимые количество, остаток и сумма лута блокируются до POST", async ({ page, request }) => {
+  const { hero, menu } = await serve(page, request, "fighter");
+  const writes = observeWrites(page);
+  const potion = menu.find((row) => row.category === "potion");
+
+  for (const invalid of ["0", "1.5", "9007199254740992"]) {
+    await order(page, potion, invalid);
+    await expect(page.getByTestId("order-submit")).toBeDisabled();
+    await expect(page.getByTestId("order-validation")).toContainText(/целое|количество|число/i);
+  }
+  await order(page, potion, potion.stock + 1);
+  await expect(page.getByTestId("order-submit")).toBeDisabled();
+  await expect(page.getByTestId("order-validation")).toContainText(/склад|остат|доступн/i);
+
+  await order(page, potion, 1);
+  await expect(page.getByTestId("order-submit")).toBeEnabled();
+
+  for (const invalid of ["0", "-1", "2.5", "9007199254740992"]) {
+    await page.getByTestId("loot-amount").fill(invalid);
+    await expect(page.getByTestId("loot-submit")).toBeDisabled();
+    await expect(page.getByTestId("loot-validation")).toContainText(/целое|золото|число|значение/i);
+  }
+  await page.getByTestId("loot-amount").fill("3");
+  await expect(page.getByTestId("loot-submit")).toBeEnabled();
+  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, MENU)).toContainEqual(potion);
+  expect(writes).toEqual([]);
 });
 
 test("пока запрос выполняется, обе формы не позволяют повторную отправку", async ({ page, request }) => {

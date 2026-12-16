@@ -1,5 +1,7 @@
 # Additional settings for Traefik (Compose 2.24.4+).
 # No host ports, and only the web service joins the proxy network.
+# An existing host-private auth middleware is mandatory; an unresolved reference
+# does not fall back to publishing an unauthenticated HTTPS route.
 services:
   db:
     mem_limit: 512m
@@ -9,6 +11,9 @@ services:
   api:
     mem_limit: 384m
     cpus: 1
+    environment:
+      BEHOLDER_REQUIRE_EXISTING_DB: "1"
+      BEHOLDER_SEED_DEMO: "0"
     labels:
       org.opencontainers.image.revision: ${REVISION:?Set the deployed Git revision}
   web:
@@ -26,6 +31,7 @@ services:
       traefik.http.middlewares.beholder-tls.redirectscheme.scheme: https
       traefik.http.routers.beholder-https.rule: "Host(`${BEHOLDER_HOST:?Set a host name}`)"
       traefik.http.routers.beholder-https.entrypoints: https
+      traefik.http.routers.beholder-https.middlewares: ${BEHOLDER_AUTH_MIDDLEWARE:?Set the host-private Traefik auth middleware}
       traefik.http.routers.beholder-https.tls: "true"
       traefik.http.routers.beholder-https.tls.certresolver: letsencrypt
       traefik.http.services.beholder-web.loadbalancer.server.port: "8080"

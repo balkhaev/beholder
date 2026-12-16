@@ -20,3 +20,7 @@ playwright-report/
 .idea/
 .vscode/
 *.log
+
+# Tracked Varlock schemas are declarations, not deployment secrets.
+!.env.schema
+**/.vite/
