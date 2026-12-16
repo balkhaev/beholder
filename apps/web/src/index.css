@@ -144,6 +144,7 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
 .hero-class.wizard { color: #efcef8; border-color: #85658d; }
 .hero-class.rogue { color: #cbe3b6; border-color: #698059; }
 .balance {
+  grid-column: -2 / -1;
   text-align: right;
   padding-left: 15px;
   border-left: 1px solid #78583d;
@@ -199,7 +200,7 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
   background: transparent; border: 0; border-radius: 4px;
   color: #efd0ab; font-size: .75rem; font-weight: 650; white-space: nowrap;
 }
-.quiet-button:hover:not(:disabled) { color: #fff0d6; text-decoration: underline; }
+.quiet-button:hover:not(:disabled, [aria-disabled="true"]) { color: #fff0d6; text-decoration: underline; }
 .quiet-button:disabled { opacity: .58; }
 
 .ledger {
@@ -221,7 +222,7 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
 .checkout-ticket { margin-bottom: 10px; padding: 7px 8px; border-left: 2px solid #a4774d; background: #fff1d458; }
 .selection { color: #67492f; font-size: .92rem; overflow-wrap: anywhere; }
 .selection.has-item { color: #3c2515; font-weight: 760; }
-.checkout-meta { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: .71rem; color: #694d36; margin-top: 4px; }
+.checkout-meta { font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: .71rem; color: #694d36; margin-top: 4px; }
 .quantity-row { display: grid; grid-template-columns: 1fr minmax(122px, 42%); align-items: center; gap: 8px; }
 .hint { color: var(--muted); font-size: .76rem; line-height: 1.32; margin-top: 4px; }
 .quantity-stepper { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; gap: 3px; }
@@ -247,10 +248,10 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
   border-radius: 7px; font-weight: 740;
 }
 .primary { background: #62331d; color: #fff1d9; border-color: #48200e; width: 100%; }
-.primary:hover:not(:disabled) { background: #793f24; }
+.primary:hover:not(:disabled, [aria-disabled="true"]) { background: #793f24; }
 .primary:disabled { background: #c3a77d; color: #4e391f; border-color: #aa8c63; }
 .secondary { background: #3b2b1e; color: #f8d4a9; }
-.secondary:hover:not(:disabled) { background: #533825; }
+.secondary:hover:not(:disabled, [aria-disabled="true"]) { background: #533825; }
 .secondary:disabled { opacity: .65; }
 .loot, .activity-log { padding-top: 12px; padding-bottom: 13px; }
 .loot .section-title { margin-bottom: 9px; }
@@ -295,7 +296,21 @@ footer span { color: var(--gold); margin-right: 4px; }
   .hero-class i { display: none; }
   .item-title strong { font-size: .83rem; }
 }
-/* The ledger uses separate warning, waiting, and confirmed states. */
+/* An action's invisible label preserves its dimensions and its accessible name. */
+.async-action { position: relative; }
+.async-action[aria-busy="true"] { cursor: wait; }
+.async-action[aria-busy="true"] > .async-action-label { opacity: 0; }
+.async-action-indicator { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.async-action-indicator > span {
+  width: 18px; height: 18px; border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%;
+  animation: tavern-wait .8s linear infinite;
+}
+@keyframes tavern-wait { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .async-action-indicator > span { animation: none; border: 2px dotted currentColor; }
+}
+
+/* Actionable issues remain under the fields or buttons that need attention. */
 .field-issue:empty, .operation-feedback:empty { display: none; }
 .field-issue:not(:empty), .operation-feedback:not(:empty) { margin-top: 10px; }
 .notice-card {
@@ -328,13 +343,6 @@ footer span { color: var(--gold); margin-right: 4px; }
   --notice-muted: #e8cfa4;
   --notice-accent: #f0c383;
 }
-.notice-card.working {
-  --notice-bg: #332c22;
-  --notice-border: #705b45;
-  --notice-ink: #eedbc0;
-  --notice-accent: #dbb984;
-  align-items: center;
-}
 .ledger .notice-card {
   --notice-bg: #fff1d9;
   --notice-border: #ba8f68;
@@ -343,7 +351,6 @@ footer span { color: var(--gold); margin-right: 4px; }
   --notice-accent: #a45031;
 }
 .ledger .notice-card.pending { --notice-bg: #fff0cd; --notice-accent: #927143; }
-.ledger .notice-card.working { --notice-bg: #f8e9ca; --notice-accent: #9a7a4e; }
 .notice-mark {
   display: grid;
   place-items: center;
@@ -366,7 +373,7 @@ footer span { color: var(--gold); margin-right: 4px; }
 .notice-link { padding: 2px 0; border: 0; background: none; text-decoration: underline; text-underline-offset: .15em; }
 .notice-link:hover { text-decoration-thickness: 2px; }
 .notice-button { padding: 4px 8px; border: 1px solid var(--notice-border); background: transparent; }
-.notice-button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.notice-button:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, currentColor 8%, transparent); }
 .notice-link:focus-visible, .notice-button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .shelf-state {
   display: flex;
@@ -379,12 +386,15 @@ footer span { color: var(--gold); margin-right: 4px; }
   border-radius: 8px;
   font-size: .9rem;
 }
-.shelf-state:has(.shelf-skeleton) { display: block; }
+.shelf-state { margin-top: 10px; }
 .shelf-state p { font-size: .82rem; }
 .shelf-symbol { color: #e5ba7e; font-size: 1.2rem; }
-.shelf-skeleton { margin-top: 9px; display: grid; gap: 6px; }
-.shelf-skeleton span { height: 8px; width: min(60%, 165px); border-radius: 4px; background: #4a3828; }
-.shelf-skeleton span + span { width: min(38%, 125px); }
+.item.shelf-placeholder-row {
+  display: flex; padding-inline: 12px; border-style: dashed; color: var(--muted);
+}
+.shelf-placeholder-row p { font-size: .82rem; }
+.shelf-placeholder-row > span { height: 8px; width: min(60%, 165px); border-radius: 4px; background: #4a3828; }
+.shelf-placeholder-row:last-child > span { width: min(38%, 125px); }
 
 /* Completed operations belong in the journal, not in either form. */
 .activity-log { grid-area: journal; }
@@ -488,7 +498,6 @@ footer span { color: var(--gold); margin-right: 4px; }
 }
 .demo-reset-trigger:hover:not(:disabled) { color: #ffe0be; }
 .demo-reset-trigger:disabled { opacity: .6; }
-.demo-reset-progress { color: #f0d2ac; font-size: .82rem; padding: 6px 0; }
 .demo-reset-warning {
   color: #ffe0c0;
   background: #422d21;
@@ -501,7 +510,8 @@ footer span { color: var(--gold); margin-right: 4px; }
 .demo-reset-warning p { margin-top: 2px; }
 .demo-reset-warning .secondary { margin-top: 8px; }
 .demo-reset-dialog {
-  max-width: min(460px, calc(100vw - 28px));
+  width: min(460px, calc(100vw - 28px));
+  max-width: none;
   border: 1px solid #8e6d4c;
   border-radius: 12px;
   padding: clamp(17px, 4vw, 25px);
@@ -512,7 +522,9 @@ footer span { color: var(--gold); margin-right: 4px; }
 .demo-reset-dialog::backdrop { background: #110c09b8; }
 .demo-reset-dialog h2 { font: 1.63rem Georgia, 'Times New Roman', serif; margin-bottom: 10px; }
 .demo-reset-dialog p { line-height: 1.5; color: #dec7af; }
-.demo-reset-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+.demo-reset-dialog .demo-reset-warning { margin-top: 12px; }
+.demo-reset-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 18px; }
+.demo-reset-actions button { min-width: 0; font-size: .86rem; }
 .danger-button {
   min-height: 44px;
   color: #fff0de;
@@ -522,7 +534,7 @@ footer span { color: var(--gold); margin-right: 4px; }
   font-weight: 720;
   padding: 9px 13px;
 }
-.danger-button:hover { background: #984832; }
+.danger-button:hover:not(:disabled, [aria-disabled="true"]) { background: #984832; }
 
 @media (max-width: 760px) {
   /* Do not cover the payment or loot actions just used. */

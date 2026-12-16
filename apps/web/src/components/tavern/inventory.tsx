@@ -1,4 +1,5 @@
 import { categories, type Category, type Item } from "../../tavern-model";
+import { AsyncActionButton } from "./async-action-button";
 import { SectionTitle } from "./section-title";
 
 function ItemMark({ category }: { category: Category }) {
@@ -39,9 +40,9 @@ function MenuItem({ row, selected, disabled, onSelect }: MenuItemProps) {
   );
 }
 
-type Props = { loading: boolean; locked: boolean; unavailable: boolean; itemId: string; items: Item[]; onSelect: (id: number) => void; onRefresh: () => void };
+type Props = { loading: boolean; refreshing: boolean; locked: boolean; unavailable: boolean; itemId: string; items: Item[]; onSelect: (id: number) => void; onRefresh: () => void };
 
-export function Inventory({ loading, locked, unavailable, itemId, items, onSelect, onRefresh }: Props) {
+export function Inventory({ loading, refreshing, locked, unavailable, itemId, items, onSelect, onRefresh }: Props) {
   return (
     <section className="section menu" aria-labelledby="stock-heading">
       <div className="section-toolbar">
@@ -49,14 +50,15 @@ export function Inventory({ loading, locked, unavailable, itemId, items, onSelec
           <SectionTitle title="Товары на складе" id="stock-heading" />
           <p>Выберите товар для покупки</p>
         </div>
-        <button className="quiet-button" type="button" disabled={locked} onClick={onRefresh} aria-label="Обновить склад и баланс">
+        <AsyncActionButton className="quiet-button" busy={refreshing} disabled={locked} onClick={onRefresh} aria-label="Обновить склад и баланс">
           <span aria-hidden="true">↻</span> Обновить
-        </button>
+        </AsyncActionButton>
       </div>
       {loading && !items.length ? (
-        <div className="shelf-state" role="status">
-          <p>Загружаем меню…</p>
-          <div className="shelf-skeleton" aria-hidden="true"><span /><span /></div>
+        <div className="inventory shelf-placeholder" role="status">
+          <div className="item shelf-placeholder-row"><p>Загружаем меню…</p></div>
+          <div className="item shelf-placeholder-row" aria-hidden="true"><span /></div>
+          <div className="item shelf-placeholder-row" aria-hidden="true"><span /></div>
         </div>
       ) : items.length === 0 ? (
         <div className="shelf-state">

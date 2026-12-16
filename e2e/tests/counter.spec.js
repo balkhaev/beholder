@@ -104,13 +104,17 @@ test("неверный класс в показанных данных не от
 
 // Let PostgreSQL commit, then drop the first response before it reaches the page.
 // The retry and any subsequent operations also hit the real API.
-async function dropFirstReply(page, path, status) {
+async function dropFirstReply(page, path, status, { first, repeat } = {}) {
   const payloads = [];
   await page.route(path, async (route) => {
     payloads.push(route.request().postDataJSON());
-    if (payloads.length !== 1) return route.continue();
+    if (payloads.length !== 1) {
+      await repeat?.waiting;
+      return route.continue();
+    }
     const response = await route.fetch();
     expect(response.status()).toBe(status);
+    await first?.waiting;
     await route.abort("connectionreset");
   });
   return payloads;
@@ -119,13 +123,25 @@ async function dropFirstReply(page, path, status) {
 test("после потери чека повтор возвращает одну покупку и одно списание", async ({ page, request }) => {
   const { hero, menu } = await serve(page, request, "rogue");
   const potion = menu.find((row) => row.category === "potion");
-  const payloads = await dropFirstReply(page, ORDERS, 201);
+  const gate = requestGate();
+  const payloads = await dropFirstReply(page, ORDERS, 201, { repeat: gate });
   await order(page, potion, 1);
-  await page.getByTestId("order-submit").click();
-  await expect(page.getByTestId("retry")).toBeVisible();
+  const buy = page.getByTestId("order-submit");
+  await buy.click();
+  const retry = page.getByTestId("retry");
+  await expect(retry).toBeVisible();
   await expect(entries(page, "order")).toHaveCount(0);
-  await expect(page.getByTestId("order-submit")).toBeDisabled();
-  await page.getByTestId("retry").click();
+  await expect(buy).toBeDisabled();
+  const before = await retry.boundingBox();
+  await retry.click();
+  try {
+    await expectOnlyActionBusy(page, retry, "Повторить покупку", before);
+    await expect(retry).toBeFocused();
+    await expect(buy).not.toHaveAttribute("aria-busy", "true");
+    await expect(entries(page, "order")).toHaveCount(0);
+  } finally {
+    gate.release();
+  }
   await expect(entries(page, "order")).toHaveCount(1);
   await expect(receiptTotal(page)).toHaveText(`${potion.price_gp} gp`);
   await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces - potion.price_gp} gp`);
@@ -249,31 +265,144 @@ test("недопустимые количество, остаток и сумм�
   expect(writes).toEqual([]);
 });
 
-test("пока запрос выполняется, обе формы не позволяют повторную отправку", async ({ page, request }) => {
+
+function requestGate() {
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  return { waiting, release };
+}
+
+async function expectOnlyActionBusy(page, button, name, size) {
+  await expect(button).toHaveAccessibleName(name);
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toBeDisabled();
+  await expect(button.locator("[data-async-spinner]")).toHaveAttribute("aria-hidden", "true");
+  await expect(page.locator("button [data-async-spinner]")).toHaveCount(1);
+  await expect(page.getByText(/Операция выполняется/)).not.toBeVisible();
+  expect(size).not.toBeNull();
+  const during = await button.boundingBox();
+  expect(during?.width).toBeCloseTo(size.width, 0);
+  expect(during?.height).toBeCloseTo(size.height, 0);
+}
+
+async function expectFormsLocked(page) {
+  for (const id of ["order-submit", "loot-submit", "order-quantity", "loot-amount", "hero-select"]) {
+    await expect(page.getByTestId(id)).toBeDisabled();
+  }
+}
+
+test.describe("отклик кнопок при медленном ответе", () => {
+  test("на широком экране только зачисление показывает загрузку; оба запроса нельзя повторить", async ({ page, request }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { hero, menu } = await serve(page, request, "fighter");
+    const potion = menu.find((row) => row.category === "potion");
+    const path = `${HEROES}/${hero.id}/loot`;
+    const gate = requestGate();
+    await page.route(path, async (route) => {
+      await gate.waiting;
+      await route.continue();
+    }, { times: 1 });
+    const writes = observeWrites(page);
+    const launched = page.waitForRequest(path);
+    await order(page, potion, 1);
+    const buy = page.getByTestId("order-submit");
+    const credit = page.getByTestId("loot-submit");
+    await expect(buy).toBeEnabled();
+    await page.getByTestId("loot-amount").fill("3");
+    await expect(credit).toBeEnabled();
+    const before = await credit.boundingBox();
+    await credit.click();
+    try {
+      await launched;
+      await expectOnlyActionBusy(page, credit, "Зачислить", before);
+      await expect(credit).toBeFocused();
+      await expect(page.getByRole("status").filter({ hasText: "Зачисляем золото." })).toHaveCount(1);
+      await expectFormsLocked(page);
+      await expect(buy).not.toHaveAttribute("aria-busy", "true");
+      await page.keyboard.press("Enter");
+    } finally {
+      gate.release();
+    }
+    await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces + 3} gp`);
+    await expect(buy).toBeEnabled();
+    await expect(credit).not.toHaveAttribute("aria-busy", "true");
+    await expect(credit.locator("[data-async-spinner]")).toHaveCount(0);
+    expect(writes).toEqual([path]);
+  });
+
+  test("на телефоне кнопка оплаты не меняет размер; лут и количество заблокированы", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const { hero, menu } = await serve(page, request, "wizard");
+    const scroll = menu.find((row) => row.category === "scroll");
+    const gate = requestGate();
+    const writes = observeWrites(page);
+    await page.route(ORDERS, async (route) => {
+      await gate.waiting;
+      await route.continue();
+    }, { times: 1 });
+    await page.getByTestId("loot-amount").fill("3");
+    await order(page, scroll, 1);
+    const buy = page.getByTestId("order-submit");
+    const credit = page.getByTestId("loot-submit");
+    await expect(credit).toBeEnabled();
+    const before = await buy.boundingBox();
+    const started = page.waitForRequest(ORDERS);
+    await buy.click();
+    try {
+      await started;
+      await expectOnlyActionBusy(page, buy, "Подтвердить покупку", before);
+      await expect(buy).toBeFocused();
+      await expect(page.getByRole("status").filter({ hasText: "Оплачиваем покупку." })).toHaveCount(1);
+      await expectFormsLocked(page);
+      await expect(credit).not.toHaveAttribute("aria-busy", "true");
+      await expect(page.getByRole("button", { name: "Увеличить количество" })).toBeDisabled();
+      expect(await buy.locator("[data-async-spinner] > span").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+      await page.keyboard.press("Space");
+    } finally {
+      gate.release();
+    }
+    await expect(entries(page, "order")).toHaveCount(1);
+    await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces - scroll.price_gp} gp`);
+    await expect(page.getByTestId(`stock-${scroll.id}`)).toHaveText(String(scroll.stock - 1));
+    await expect(credit).toBeEnabled();
+    await expect(buy.locator("[data-async-spinner]")).toHaveCount(0);
+    expect(writes).toEqual([ORDERS]);
+  });
+});
+
+test("ручное обновление показывает спиннер, не очищает склад и не позволяет отправить форму", async ({ page, request }) => {
   const { hero, menu } = await serve(page, request, "fighter");
   const potion = menu.find((row) => row.category === "potion");
-  const path = `${HEROES}/${hero.id}/loot`;
-  let release;
-  const paused = new Promise((resolve) => { release = resolve; });
-  await page.route(path, async (route) => {
-    await paused;
+  const gate = requestGate();
+  await page.route(MENU, async (route) => {
+    await gate.waiting;
     await route.continue();
-  });
-  const launched = page.waitForRequest((request) => new URL(request.url()).pathname === path);
+  }, { times: 1 });
+  const button = page.getByRole("button", { name: "Обновить склад и баланс" });
   await order(page, potion, 1);
-  await expect(page.getByTestId("order-submit")).toBeEnabled();
   await page.getByTestId("loot-amount").fill("3");
-  await page.getByTestId("loot-submit").click();
+  const writes = observeWrites(page);
+  const started = page.waitForRequest(MENU);
+  const before = await button.boundingBox();
+  await button.click();
   try {
-    await launched;
-    await expect(page.getByText("Операция выполняется…", { exact: true })).toBeVisible();
-    await expect(page.getByTestId("order-submit")).toBeDisabled();
-    await expect(page.getByTestId("loot-submit")).toBeDisabled();
+    await started;
+    await expectOnlyActionBusy(page, button, "Обновить склад и баланс", before);
+    await expect(button).toBeFocused();
+    await expectFormsLocked(page);
+    await expect(page.getByTestId(`stock-${potion.id}`)).toHaveText(String(potion.stock));
+    await expect(page.getByText("Загружаем меню…", { exact: true })).not.toBeVisible();
   } finally {
-    release();
+    gate.release();
   }
-  await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces + 3} gp`);
+  await expect(button).toBeEnabled();
+  await expect(button).not.toHaveAttribute("aria-busy", "true");
+  await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces} gp`);
   await expect(page.getByTestId("order-submit")).toBeEnabled();
+  await expect(page.getByTestId("loot-submit")).toBeEnabled();
+  expect(writes).toEqual([]);
 });
 
 test.describe("узкий экран", () => {
@@ -577,9 +706,21 @@ test("сброс демо: отмена ничего не меняет, подт
   await expect(entries(page, "loot")).toHaveCount(1);
   expect(writes).toEqual([]);
 
-  const payloads = await dropFirstReply(page, resetPath, 200);
+  const first = requestGate();
+  const repeat = requestGate();
+  const payloads = await dropFirstReply(page, resetPath, 200, { first, repeat });
   await trigger.click();
-  await modal.getByTestId("demo-reset-confirm").click();
+  const confirm = modal.getByTestId("demo-reset-confirm");
+  const confirmBefore = await confirm.boundingBox();
+  await confirm.click();
+  try {
+    await expect(modal).toBeVisible();
+    await expectOnlyActionBusy(page, confirm, "Сбросить демо", confirmBefore);
+    await expect(confirm).toBeFocused();
+    await expect(modal.getByTestId("demo-reset-cancel")).toBeDisabled();
+  } finally {
+    first.release();
+  }
   const retry = page.getByTestId("demo-reset-retry");
   await expect(retry).toBeVisible();
   await expect(entries(page, "order")).toHaveCount(1);
@@ -588,7 +729,15 @@ test("сброс демо: отмена ничего не меняет, подт
   const restored = page.waitForResponse((response) =>
     new URL(response.url()).pathname === resetPath && response.request().method() === "POST"
   );
+  const retryBefore = await retry.boundingBox();
   await retry.click();
+  try {
+    await expect(modal).toBeVisible();
+    await expectOnlyActionBusy(page, retry, "Повторить сброс", retryBefore);
+    await expect(retry).toBeFocused();
+  } finally {
+    repeat.release();
+  }
   const response = await restored;
   expect(response.status()).toBe(200);
   expect(await response.json()).toEqual({ status: "reset", adventurers: 3, items: 3 });
@@ -600,6 +749,7 @@ test("сброс демо: отмена ничего не меняет, подт
 
   await expect(page.getByTestId("success-toast").getByRole("status")).toContainText(/сброш|восстанов/i);
   await expect(modal).not.toBeVisible();
+  await expect(trigger).toBeFocused();
   await expect(entries(page, "order")).toHaveCount(0);
   await expect(entries(page, "loot")).toHaveCount(0);
   await expect(page.getByTestId("hero-balance")).toHaveText("100 gp");

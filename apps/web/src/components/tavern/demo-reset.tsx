@@ -1,53 +1,96 @@
-import { useRef } from "react";
-import type { DemoResetState } from "../../use-demo-reset";
+import { useEffect, useRef, useState } from "react";
+import type { DemoResetNotice, DemoResetState } from "../../use-demo-reset";
+import { AsyncActionButton } from "./async-action-button";
+
+function ResetNotice({ notice }: { notice: DemoResetNotice }) {
+  return (
+    <div role="alert">
+      <strong>{notice.title}</strong>
+      <p>{notice.message}</p>
+    </div>
+  );
+}
 
 export function DemoReset({ reset, disabled }: { reset: DemoResetState; disabled: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const retryInDialog = useRef<HTMLButtonElement>(null);
+  const retryInFooter = useRef<HTMLButtonElement>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const wasRunning = useRef(false);
+
+  function restoreFocus() {
+    (retryInFooter.current ?? trigger.current ?? document.getElementById("activity-heading"))?.focus({ preventScroll: true });
+  }
+
+  useEffect(() => {
+    if (wasRunning.current && !reset.running) {
+      if (dialog.current?.open) {
+        if (reset.pending) retryInDialog.current?.focus({ preventScroll: true });
+        else dialog.current.close();
+      } else {
+        restoreFocus();
+      }
+    }
+    wasRunning.current = reset.running;
+  }, [reset.running, reset.pending]);
+
   if (!reset.enabled && !reset.notice && !reset.running && !reset.pending) return null;
 
   function open() {
     dialog.current?.showModal();
-    cancel.current?.focus();
+    setDialogOpen(true);
+    cancel.current?.focus({ preventScroll: true });
   }
 
   function close() {
-    dialog.current?.close();
-    trigger.current?.focus();
+    if (!reset.running) dialog.current?.close();
   }
 
   return (
     <div className="demo-reset">
-      {reset.enabled && !reset.pending && !reset.running && (
-        <button ref={trigger} className="demo-reset-trigger" data-testid="demo-reset-trigger" type="button" disabled={disabled} onClick={open}>
+      {reset.enabled && (
+        <button ref={trigger} className="demo-reset-trigger" data-testid="demo-reset-trigger" type="button"
+          disabled={disabled || reset.running || reset.pending} onClick={open}>
           Сбросить демо
         </button>
       )}
-      {reset.running && <p className="demo-reset-progress" role="status">Сбрасываем демо…</p>}
-      {reset.notice && (
+      {!dialogOpen && reset.notice && (
         <div className="demo-reset-warning">
-          <div role="alert">
-            <strong>{reset.notice.title}</strong>
-            <p>{reset.notice.message}</p>
-          </div>
-          {reset.pending && !reset.running && (
-            <button type="button" className="secondary" data-testid="demo-reset-retry" onClick={reset.retry}>Повторить сброс</button>
+          <ResetNotice notice={reset.notice} />
+          {reset.pending && (
+            <AsyncActionButton ref={retryInFooter} className="secondary" data-testid="demo-reset-retry" busy={reset.running} onClick={reset.retry}>
+              Повторить сброс
+            </AsyncActionButton>
           )}
         </div>
       )}
-      <dialog ref={dialog} className="demo-reset-dialog" aria-labelledby="demo-reset-heading" aria-describedby="demo-reset-description">
+      <dialog ref={dialog} className="demo-reset-dialog" aria-labelledby="demo-reset-heading" aria-describedby="demo-reset-description"
+        onCancel={event => { if (reset.running) event.preventDefault(); }}
+        onClose={() => {
+          setDialogOpen(false);
+          requestAnimationFrame(restoreFocus);
+        }}>
         <h2 id="demo-reset-heading">Сбросить демо?</h2>
         <p id="demo-reset-description">
           Для всех посетителей вернутся исходные балансы героев и остатки товаров.
           История покупок и сдачи лута будет очищена.
         </p>
+        {dialogOpen && reset.pending && reset.notice && (
+          <div className="demo-reset-warning"><ResetNotice notice={reset.notice} /></div>
+        )}
         <div className="demo-reset-actions">
-          <button ref={cancel} type="button" data-testid="demo-reset-cancel" className="secondary" onClick={close}>Отмена</button>
-          <button type="button" data-testid="demo-reset-confirm" className="danger-button" onClick={() => {
-            dialog.current?.close();
-            reset.confirm();
-          }}>Сбросить демо</button>
+          <button ref={cancel} type="button" data-testid="demo-reset-cancel" className="secondary" disabled={reset.running} onClick={close}>
+            {reset.pending ? "Закрыть" : "Отмена"}
+          </button>
+          {reset.pending ? (
+            <AsyncActionButton ref={retryInDialog} type="button" data-testid={dialogOpen ? "demo-reset-retry" : undefined}
+              className="danger-button" busy={reset.running} onClick={reset.retry}>Повторить сброс</AsyncActionButton>
+          ) : (
+            <AsyncActionButton type="button" data-testid="demo-reset-confirm" className="danger-button"
+              busy={reset.running} onClick={reset.confirm}>Сбросить демо</AsyncActionButton>
+          )}
         </div>
       </dialog>
     </div>

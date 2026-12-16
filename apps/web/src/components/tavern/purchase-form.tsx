@@ -1,17 +1,18 @@
 import type { FormEventHandler, ReactNode } from "react";
 import type { Hero, Item, Issue } from "../../tavern-model";
+import { AsyncActionButton } from "./async-action-button";
 import { FieldIssue } from "./feedback";
 import { SectionTitle } from "./section-title";
 
 type Props = {
   hero?: Hero; item?: Item; quantity: string; units: number | null;
   estimated: bigint | null; subtotal: bigint | null; saving: bigint;
-  issue: Issue | null; locked: boolean; disabled: boolean; notice: ReactNode;
+  issue: Issue | null; locked: boolean; disabled: boolean; busy: boolean; notice: ReactNode;
   onQuantityChange: (value: string) => void;
   onSubmit: FormEventHandler<HTMLFormElement>;
 };
 
-export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal, saving, issue, locked, disabled, notice, onQuantityChange, onSubmit }: Props) {
+export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal, saving, issue, locked, disabled, busy, notice, onQuantityChange, onSubmit }: Props) {
   return (
     <section id="checkout" className="section ledger" aria-labelledby="checkout-heading">
       <div className="checkout-heading-row">
@@ -43,7 +44,7 @@ export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal,
             <button type="button" aria-label="Увеличить количество" disabled={locked || !item || !units || units >= item.stock} onClick={() => units && onQuantityChange(String(units + 1))}>+</button>
           </div>
         </div>
-        <FieldIssue id="order-validation" issue={issue} />
+        <FieldIssue id="order-validation" issue={issue} disabled={locked} />
         <div className="checkout-payment">
           <div className="estimate">
             <span>К оплате</span>
@@ -52,8 +53,8 @@ export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal,
               <strong data-testid="order-total">{estimated !== null ? estimated.toString() + " gp" : "—"}</strong>
             </div>
           </div>
-          <button id="checkout-primary" className="primary" data-testid="order-submit" type="submit"
-            aria-label="Подтвердить покупку" disabled={disabled}>Оплатить</button>
+          <AsyncActionButton id="checkout-primary" busy={busy} className="primary" data-testid="order-submit" type="submit"
+            aria-label="Подтвердить покупку" disabled={disabled}>Оплатить</AsyncActionButton>
         </div>
       </form>
       {notice}

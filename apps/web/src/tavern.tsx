@@ -19,6 +19,20 @@ import { SuccessToast, type Toast } from "./components/tavern/success-toast";
 import { DemoReset } from "./components/tavern/demo-reset";
 import { useDemoReset } from "./use-demo-reset";
 
+type OperationKind = Operation["kind"];
+type LoadSource = "initial" | "stock" | "global" | OperationKind;
+type OperationMessages = Record<OperationKind, TavernErrorInfo | null>;
+const noMessages: OperationMessages = { order: null, loot: null };
+
+function restoreLostFocus(previous: Element | null, target: string) {
+  if (!(previous instanceof HTMLButtonElement) && !(previous instanceof HTMLInputElement)) return;
+  requestAnimationFrame(() => {
+    if (document.activeElement === document.body && (!previous.isConnected || previous.disabled)) {
+      document.getElementById(target)?.focus({ preventScroll: true });
+    }
+  });
+}
+
 export function App() {
   const [heroes, setHeroes] = useState<Hero[]>([]);
   const [items, setItems] = useState<Item[]>([]);
@@ -27,12 +41,14 @@ export function App() {
   const [quantity, setQuantity] = useState("1");
   const [earned, setEarned] = useState("");
   const [earnedTouched, setEarnedTouched] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [loadSource, setLoadSource] = useState<LoadSource | null>("initial");
+  const [activeOperation, setActiveOperation] = useState<{ kind: OperationKind; attempt: "submit" | "retry" } | null>(null);
+  const reading = useRef(false);
+  const loading = loadSource !== null;
+  const busy = activeOperation !== null;
   const [loadError, setLoadError] = useState<TavernErrorInfo | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
-  const [message, setMessage] = useState<TavernErrorInfo | null>(null);
-  const [messageKind, setMessageKind] = useState<Operation["kind"] | null>(null);
+  const [messages, setMessages] = useState<OperationMessages>(noMessages);
   const [entries, setEntries] = useState<ActivityEntry[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
   const seenReceipts = useRef(new Set<string>());
@@ -50,35 +66,34 @@ export function App() {
   const locked = operationLocked || reset.running || reset.pending;
   const orderIssue = orderPrecheck({ hero, item, units, estimated });
   const lootIssue = lootPrecheck({ hero, amount });
-  const orderServerMessage = messageKind === "order" ? message : null;
-  const lootServerMessage = messageKind === "loot" ? message : null;
-  const shownOrderIssue = !locked && !loadError && !orderServerMessage && item ? orderIssue : null;
-  const shownLootIssue = !locked && !loadError && !lootServerMessage && (earnedTouched || earned !== "") ? lootIssue : null;
+  const shownOrderIssue = !loadError && !messages.order && item ? orderIssue : null;
+  const shownLootIssue = !loadError && !messages.loot && (earnedTouched || earned !== "") ? lootIssue : null;
   const subtotal = item && units ? BigInt(item.price_gp) * BigInt(units) : null;
   const saving = subtotal !== null && estimated !== null ? subtotal - estimated : 0n;
 
   async function refresh(scope: "all" | keyof Lists = "all") {
-    const tasks: Promise<void>[] = [];
-    if (scope === "all" || scope === "adventurers") {
-      tasks.push(getList("adventurers").then((list) => {
-        setHeroes(list);
-        setHeroId((selected) => list.some((row) => String(row.id) === selected) ? selected : list[0] ? String(list[0].id) : "");
-      }));
+    const [nextHeroes, nextItems] = await Promise.allSettled([
+      scope === "menu" ? undefined : getList("adventurers"),
+      scope === "adventurers" ? undefined : getList("menu"),
+    ] as const);
+    // Keep the current counter together until both requested reads settle.
+    if (nextHeroes.status === "fulfilled" && nextHeroes.value) {
+      const list = nextHeroes.value;
+      setHeroes(list);
+      setHeroId(selected => list.some(row => String(row.id) === selected) ? selected : list[0] ? String(list[0].id) : "");
     }
-    if (scope === "all" || scope === "menu") {
-      tasks.push(getList("menu").then((list) => {
-        setItems(list);
-        setItemId((selected) => list.some((row) => String(row.id) === selected) ? selected : "");
-      }));
+    if (nextItems.status === "fulfilled" && nextItems.value) {
+      const list = nextItems.value;
+      setItems(list);
+      setItemId(selected => list.some(row => String(row.id) === selected) ? selected : "");
     }
-    const results = await Promise.allSettled(tasks);
-    if (results.some((result) => result.status === "rejected")) throw new Error("refresh failed");
+    if (nextHeroes.status === "rejected" || nextItems.status === "rejected") throw new Error("refresh failed");
   }
 
   async function resetConfirmed(key: string) {
     seenReceipts.current.clear();
     setEntries([]);
-    setMessage(null);
+    setMessages(noMessages);
     setLoadError(null);
     setNeedsRefresh(false);
     setItemId("");
@@ -98,17 +113,22 @@ export function App() {
     }
   }
 
-  async function load() {
-    setLoading(true);
-    setLoadError(null);
+  async function load(source: LoadSource = "initial") {
+    if (reading.current || inFlight.current || pending || reset.running || reset.pending) return;
+    const previousFocus = document.activeElement;
+    reading.current = true;
+    setLoadSource(source);
     try {
       await refresh();
       setNeedsRefresh(false);
-      setMessage(null);
+      setMessages(noMessages);
+      setLoadError(null);
     } catch {
       setLoadError(describeTavernError("load_failed"));
     } finally {
-      setLoading(false);
+      reading.current = false;
+      setLoadSource(null);
+      if (source !== "initial") restoreLostFocus(previousFocus, source === "order" ? "checkout-heading" : source === "loot" ? "loot-heading" : "stock-heading");
     }
   }
 
@@ -124,13 +144,15 @@ export function App() {
       : { key, title: "Золото зачислено", message: entry.heroName + ": начислено " + entry.amount + " gp.", showJournal: true });
   }
 
-  async function send(operation: Operation) {
-    if (inFlight.current) return;
+  function setOperationMessage(kind: OperationKind, info: TavernErrorInfo | null) {
+    setMessages(current => current[kind] === info ? current : { ...current, [kind]: info });
+  }
+
+  async function send(operation: Operation, attempt: "submit" | "retry" = "submit") {
+    if (inFlight.current || reading.current || reset.running || reset.pending) return;
+    const previousFocus = document.activeElement;
     inFlight.current = true;
-    setBusy(true);
-    setMessageKind(operation.kind);
-    setMessage(null);
-    setLoadError(null);
+    setActiveOperation({ kind: operation.kind, attempt });
     try {
       const response = await tracedFetch(operation.kind, operation.path, {
         method: "POST",
@@ -140,7 +162,6 @@ export function App() {
       });
       const result = await response.json();
       if (response.status >= 500) throw new Error("unknown outcome");
-      setPending(null);
       if (!response.ok) {
         const code = typeof result.error === "string" ? result.error : result.error?.code;
         const context = { flow: operation.kind, httpStatus: response.status };
@@ -156,7 +177,7 @@ export function App() {
               : { ...info, help: "Не удалось обновить данные. Обновите список перед следующим действием.", action: { id: "refresh", label: "Обновить список" } };
           }
         }
-        setMessage(info);
+        setOperationMessage(operation.kind, info);
       } else {
         if (operation.kind === "order") {
           const orderReceipt = result as OrderReceipt;
@@ -180,13 +201,16 @@ export function App() {
         } catch {
           setLoadError(describeTavernError("refresh_after_success_failed"));
         }
+        setOperationMessage(operation.kind, null);
       }
+      setPending(null);
     } catch {
       setPending(operation);
-      setMessage(describeTavernError("unknown_outcome", { flow: operation.kind }));
+      setOperationMessage(operation.kind, describeTavernError("unknown_outcome", { flow: operation.kind }));
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      setActiveOperation(null);
+      restoreLostFocus(previousFocus, operation.kind === "order" ? "checkout-heading" : "loot-heading");
     }
   }
 
@@ -218,13 +242,13 @@ export function App() {
     });
   }
 
-  function clearMessage(kind: Operation["kind"]) {
-    if (!needsRefresh && messageKind === kind) setMessage(null);
+  function clearMessage(kind: OperationKind) {
+    if (!needsRefresh) setOperationMessage(kind, null);
   }
 
   function changeHero(id: string) {
     setHeroId(id);
-    if (!needsRefresh) setMessage(null);
+    if (!needsRefresh) setMessages(noMessages);
   }
 
   function changeQuantity(value: string) {
@@ -259,27 +283,38 @@ export function App() {
 
   const formsDisabled = locked || !!loadError || needsRefresh;
 
-  function operationNotice(kind: Operation["kind"], info: TavernErrorInfo | null) {
-    return <OperationNotice kind={kind} info={info} busy={busy && messageKind === kind}
-      onRetry={pending?.kind === kind ? () => { void send(pending); } : undefined}
-      onRefresh={!locked && !loadError ? load : undefined} />;
+  function operationNotice(kind: OperationKind) {
+    const retry = pending?.kind === kind ? pending : undefined;
+    const busyAction = activeOperation?.kind === kind && activeOperation.attempt === "retry" ? "retry"
+      : loadSource === kind ? "refresh" : undefined;
+    return <OperationNotice kind={kind} info={messages[kind]} busyAction={busyAction}
+      disabled={retry ? busy || loading || reset.running || reset.pending : locked}
+      onRetry={retry ? () => { void send(retry, "retry"); } : undefined}
+      onRefresh={() => { void load(kind); }} />;
   }
+
+  const announcement = activeOperation?.attempt === "retry" ? "Повторяем запрос."
+    : activeOperation?.kind === "loot" ? "Зачисляем золото."
+    : activeOperation?.kind === "order" ? "Оплачиваем покупку."
+    : reset.running ? "Сбрасываем демо."
+    : loading && loadSource !== "initial" ? "Обновляем склад и баланс." : "";
 
   return (
     <div className="page">
       <TavernHeader actions={<TracePanel />} />
+      <p className="visually-hidden" role="status" aria-atomic="true">{announcement}</p>
       <main className="counter">
-        {loadError && <GlobalNotice info={loadError} onRefresh={!locked ? load : undefined} />}
+        {loadError && <GlobalNotice info={loadError} disabled={locked} busyAction={loadSource === "global" ? "refresh" : undefined} onRefresh={() => { void load("global"); }} />}
         <HeroPicker hero={hero} heroes={heroes} heroId={heroId} loading={loading} locked={locked} onChange={changeHero} />
-        <Inventory items={items} itemId={itemId} loading={loading} locked={locked}
-          unavailable={!!loadError} onSelect={selectItem} onRefresh={load} />
+        <Inventory items={items} itemId={itemId} loading={loadSource === "initial"} refreshing={loadSource === "stock"} locked={locked}
+          unavailable={!!loadError} onSelect={selectItem} onRefresh={() => { void load("stock"); }} />
         <PurchaseForm hero={hero} item={item} quantity={quantity} units={units}
             estimated={estimated} subtotal={subtotal} saving={saving} issue={shownOrderIssue}
-            locked={locked} disabled={formsDisabled || !!orderIssue}
-            notice={operationNotice("order", orderServerMessage)}
+            locked={locked} disabled={formsDisabled || !!orderIssue} busy={activeOperation?.kind === "order" && activeOperation.attempt === "submit"}
+            notice={operationNotice("order")}
             onQuantityChange={changeQuantity} onSubmit={order} />
         <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
-            disabled={formsDisabled || !!lootIssue} notice={operationNotice("loot", lootServerMessage)}
+            disabled={formsDisabled || !!lootIssue} busy={activeOperation?.kind === "loot" && activeOperation.attempt === "submit"} notice={operationNotice("loot")}
             onAmountChange={changeLoot} onTouch={() => setEarnedTouched(true)} onSubmit={loot} />
         <ActivityLog entries={entries} footer={
           reset.enabled || reset.notice || reset.running || reset.pending

@@ -28,7 +28,6 @@ export function useDemoReset(onConfirmed: (key: string) => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
     setRunning(true);
-    setNotice(null);
     try {
       const response = await tracedFetch("reset", path, {
         method: "POST",
@@ -53,8 +52,9 @@ export function useDemoReset(onConfirmed: (key: string) => Promise<void>) {
         return;
       }
       if (result?.status !== "reset") throw new Error("invalid receipt");
-      setRetryPayload(null);
       await onConfirmed(payload.idempotency_key);
+      setNotice(null);
+      setRetryPayload(null);
     } catch {
       setRetryPayload(payload);
       setNotice({ title: "Результат сброса не подтверждён", message: "Ответ не получен. Нажмите «Повторить сброс»: новый сброс не запустится." });
