@@ -6,7 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FlightMotion } from "./innkeeper-flight";
 
-export type InnkeeperMotion = "selected" | "paid" | "loot" | "error" | "click";
+export type InnkeeperMotion = "selected" | "guest" | "measure" | "inspect" | "caution" | "refresh" | "paid" | "loot" | "reset" | "error";
 export type InnkeeperRenderer = {
   aim(x: number, y: number): void;
   drive: FlightMotion;
@@ -230,14 +230,20 @@ export async function makeInnkeeper({
       flightRoll = damp(flightRoll, desiredRoll, 10, step);
       const turning = clamp((flightYaw - lastYaw) / Math.max(step, 0.001), -5, 5);
       const kind = reaction?.kind;
-      const t = reaction ? Math.max(0, (now - reaction.at) / (kind === "click" ? 420 : 790)) : 1;
+      const t = reaction ? Math.max(0, (now - reaction.at) / (kind === "measure" ? 520 : 790)) : 1;
       const lift = t < 1 ? Math.sin(Math.PI * t) : 0;
-      const blink = kind === "click" && t < 0.6 ? Math.sin(Math.PI * t / 0.6) ** 2 : 0;
-      const nod = kind === "paid" ? 0.15 * lift : kind === "selected" ? 0.056 * lift : kind === "click" ? 0.086 * lift : 0;
-      const tilt = kind === "error" ? Math.sin(t * Math.PI * 3) * 0.052 * lift : kind === "loot" ? 0.066 * lift : 0;
-      const height = kind === "loot" ? 0.008 : kind === "paid" ? 0.004 : kind === "click" ? 0.010 : 0;
+      const blink = kind === "caution" ? 0.64 * lift : kind === "reset" && t < 0.62 ? Math.sin(Math.PI * t / 0.62) ** 2 : 0;
+      const nod = kind === "paid" ? 0.19 * lift : kind === "selected" ? 0.087 * lift
+        : kind === "measure" ? 0.12 * lift * Math.cos(3 * Math.PI * t)
+        : kind === "inspect" ? 0.16 * lift : kind === "caution" ? -0.19 * lift
+        : kind === "reset" ? 0.07 * lift * Math.cos(2 * Math.PI * t) : 0;
+      const tilt = kind === "error" ? Math.sin(t * Math.PI * 3) * 0.085 * lift
+        : kind === "loot" ? 0.12 * lift : kind === "guest" ? -0.14 * lift
+        : kind === "inspect" ? 0.075 * lift : kind === "reset" ? -0.075 * lift : 0;
+      const height = kind === "loot" ? 0.015 : kind === "paid" ? 0.006 : kind === "refresh" ? 0.011 : kind === "reset" ? 0.012 : 0;
       body.node.position.y = body.y + height * lift;
-      turn(body, flightPitch - y * 0.036 + nod, flightYaw + x * 0.057, flightRoll + tilt);
+      const quirk = kind === "guest" ? 0.16 * lift : kind === "refresh" ? 0.15 * lift * Math.sin(2 * Math.PI * t) : 0;
+      turn(body, flightPitch - y * 0.036 + nod, flightYaw + x * 0.057 + quirk, flightRoll + tilt);
       // The central eye leads the heading; the three stalks each trail at a
       // different rate instead of sticking to the body's rotation like decals.
       const lookYaw = x * 0.18 - flightYaw * 0.29;

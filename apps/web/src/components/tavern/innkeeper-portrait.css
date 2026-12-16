@@ -1,4 +1,4 @@
-/* The companion exists only in this non-interactive pointer-relative layer. */
+/* The companion exists only in this non-interactive autonomous layer. */
 .innkeeper-flight {
   position: fixed;
   inset: 0 auto auto 0;
@@ -10,7 +10,7 @@
   z-index: 17;
   visibility: hidden;
 }
-.innkeeper-flight[data-presentation="live"][data-flight="tracking"] {
+.innkeeper-flight[data-presentation="live"][data-flight]:not([data-flight="hidden"]) {
   visibility: visible;
   will-change: transform;
 }
@@ -21,7 +21,7 @@
   width: 100%;
   height: 100%;
 }
-.innkeeper-flight[data-presentation="live"][data-flight="tracking"] .innkeeper-canvas {
+.innkeeper-flight[data-presentation="live"][data-flight]:not([data-flight="hidden"]) .innkeeper-canvas {
   /* A tiny compositor-only hover: no timers, JS frames, or WebGL redraws. */
   animation: innkeeper-hover 2.45s ease-in-out infinite alternate;
   will-change: transform;

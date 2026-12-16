@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { allowFlightTarget, makeFlight, mousePoint, type FlightPhase } from "./innkeeper-flight";
+import { controlAt, makeFlight, protectedTarget, type FlightPhase } from "./innkeeper-flight";
 import type { InnkeeperMotion, InnkeeperRenderer } from "./innkeeper-renderer";
 import "./innkeeper-portrait.css";
 
@@ -49,7 +49,7 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     setReaction(kind);
     engine.current?.react(kind, at);
     clearTimeout(reactionTimer.current);
-    reactionTimer.current = window.setTimeout(() => setReaction("idle"), kind === "click" ? 420 : 790);
+    reactionTimer.current = window.setTimeout(() => setReaction("idle"), kind === "measure" ? 520 : 790);
   }, []);
 
   useEffect(() => () => clearTimeout(reactionTimer.current), []);
@@ -72,11 +72,18 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     let attempted = false;
     let unavailable = false;
     let drawn = false;
+    let pointerProtected = false;
+    let wasActive = false;
     let flightPhase: FlightPhase = "hidden";
+    let hovered: ReturnType<typeof controlAt>;
+    let hoverTimer = 0;
+    let roamTimer = 0;
+    let sweep = 0;
     let cancelIdle: (() => void) | undefined;
     let context: WebGL2RenderingContext | null = null;
     const liveTab = () => focused && document.visibilityState === "visible" && !abort.signal.aborted;
-    const canDraw = () => liveTab() && (!drawn || flightPhase === "tracking");
+    const active = () => liveTab() && innerWidth >= 760 && !pointerProtected && !protectedTarget(document.activeElement);
+    const canDraw = () => active() && (!drawn || flightPhase !== "hidden");
     const flight = makeFlight(overlay, next => {
       flightPhase = next;
       setPhase(next);
@@ -84,42 +91,92 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       visibility();
     }, (vx, vy, ax, ay, airborne) => engine.current?.drive(vx, vy, ax, ay, airborne));
 
-    function follow(event: MouseEvent) {
-      const gaze = flight.follow(mousePoint(event));
-      engine.current?.aim(gaze?.x ?? 0, gaze?.y ?? 0);
+    function approach(node: HTMLElement) {
+      const gaze = flight.approach(node);
+      if (!gaze) return false;
+      engine.current?.aim(gaze.x, gaze.y);
+      return true;
     }
-    function point(event: PointerEvent) {
-      if (!liveTab() || unavailable || event.pointerType !== "mouse") return;
-      if (!allowFlightTarget(event.target)) { shelter(); return; }
-      follow(event);
+
+    function roamAfter(delay: number) {
+      clearTimeout(roamTimer);
+      if (!active() || !drawn || unavailable || hovered) return;
+      roamTimer = window.setTimeout(() => {
+        if (!active() || hovered) return;
+        engine.current?.aim(0, 0);
+        flight.drift();
+        roamAfter(3650 + (sweep++ % 3) * 650);
+      }, delay);
+    }
+
+    function setHover(next: ReturnType<typeof controlAt>) {
+      if (hovered?.node === next?.node) return;
+      clearTimeout(hoverTimer);
+      hovered = next;
+      if (!next) { roamAfter(580); return; }
+      clearTimeout(roamTimer);
+      hoverTimer = window.setTimeout(() => {
+        if (!active() || !drawn || hovered?.node !== next.node || !controlAt(next.node) ||
+            !next.node.matches(":hover") || !approach(next.node)) {
+          hovered = undefined;
+          roamAfter(520);
+        }
+      }, 240);
+    }
+
+    function recheck() {
+      if (!active()) {
+        wasActive = false;
+        clearTimeout(hoverTimer);
+        clearTimeout(roamTimer);
+        hovered = undefined;
+        flight.hide();
+        visibility();
+        return;
+      }
+      const resumed = !wasActive;
+      wasActive = true;
+      flight.align();
+      visibility();
+      if (resumed && flightPhase === "hidden") roamAfter(220);
+    }
+
+    // Only enter/exit of real controls matters. Mouse coordinates in the
+    // background are never captured or used as a destination.
+    function pointerTarget(node: EventTarget | null) {
+      const wasProtected = pointerProtected;
+      pointerProtected = protectedTarget(node);
+      if (pointerProtected || wasProtected) recheck();
+      if (active() && drawn && !unavailable) setHover(controlAt(node));
+    }
+    function pointerOver(event: PointerEvent) {
+      if (event.pointerType === "mouse") pointerTarget(event.target);
+    }
+    function pointerOut(event: PointerEvent) {
+      if (event.pointerType === "mouse") pointerTarget(event.relatedTarget);
     }
     function click(event: MouseEvent) {
-      if (!liveTab() || !drawn || !event.isTrusted || event.button !== 0 || !event.detail ||
-          ("pointerType" in event && event.pointerType !== "" && event.pointerType !== "mouse")) return;
-      if (!allowFlightTarget(event.target)) { shelter(); return; }
-      follow(event);
-      play("click", performance.now());
-    }
-    function shelter() {
-      flight.hide();
-    }
-    function focusIn(event: FocusEvent) {
-      if (!allowFlightTarget(event.target)) shelter();
+      if (!event.isTrusted || event.button !== 0 || !active() || !drawn || unavailable) return;
+      const hit = controlAt(event.target);
+      if (!hit) return;
+      approach(hit.node);
+      if (hit.kind === "inspect" || hit.kind === "caution" || hit.kind === "refresh") play(hit.kind, performance.now());
+      // Selection, quantity, purchases, loot, and confirmed reset react to
+      // their real app events rather than the fact that a button was pressed.
     }
     function blur() {
       focused = false;
-      flight.hide();
-      visibility();
+      recheck();
     }
     function refocus() {
       focused = true;
-      flight.align();
-      visibility();
+      pointerProtected = false;
+      recheck();
     }
 
     function load() {
       cancelIdle = undefined;
-      if (!liveTab() || attempted) return;
+      if (!active() || attempted) return;
       attempted = true;
       try {
         context = canvas!.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
@@ -136,6 +193,9 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
             drawn = true;
             setPresentation("live");
             visibility();
+            const actual = controlAt([...document.querySelectorAll(":hover")].at(-1) ?? null);
+            if (actual) setHover(actual);
+            else roamAfter(180);
           },
           onLost: () => {
             if (abort.signal.aborted) return;
@@ -165,7 +225,7 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
 
     function visibility() {
       engine.current?.setVisible(canDraw());
-      if (!liveTab()) {
+      if (!active()) {
         cancelIdle?.();
         cancelIdle = undefined;
         return;
@@ -179,38 +239,40 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
         cancelIdle = () => window.clearTimeout(handle);
       }
     }
-    function tabChanged() {
-      if (document.visibilityState !== "visible") flight.hide();
-      else flight.align();
-      visibility();
+    function protectionChanged() {
+      pointerProtected = protectedTarget([...document.querySelectorAll(":hover")].at(-1) ?? null);
+      recheck();
     }
-
     const sidebar = document.querySelector(".trace-sidebar");
-    const dock = sidebar && typeof MutationObserver !== "undefined"
-      ? new MutationObserver(flight.align) : undefined;
-    if (sidebar) dock?.observe(sidebar, { attributes: true, attributeFilter: ["hidden", "data-collapsed"] });
-    document.addEventListener("visibilitychange", tabChanged);
+    const dock = new MutationObserver(protectionChanged);
+    if (sidebar) dock.observe(sidebar, { attributes: true, attributeFilter: ["hidden", "data-collapsed"] });
+    document.querySelectorAll("dialog").forEach(dialog => dock.observe(dialog, { attributes: true, attributeFilter: ["open"] }));
+    document.addEventListener("visibilitychange", recheck);
     document.addEventListener("click", click, { capture: true, passive: true });
-    document.addEventListener("focusin", focusIn);
-    document.documentElement.addEventListener("pointerleave", shelter);
-    window.addEventListener("pointermove", point, { passive: true });
-    window.addEventListener("scroll", flight.align, { passive: true });
-    window.addEventListener("resize", flight.align);
+    document.addEventListener("focusin", protectionChanged);
+    document.addEventListener("close", protectionChanged, true);
+    window.addEventListener("pointerover", pointerOver, { passive: true });
+    window.addEventListener("pointerout", pointerOut, { passive: true });
+    window.addEventListener("scroll", recheck, { passive: true });
+    window.addEventListener("resize", recheck);
     window.addEventListener("blur", blur);
     window.addEventListener("focus", refocus);
     visibility();
     return () => {
       abort.abort();
       cancelIdle?.();
-      dock?.disconnect();
+      clearTimeout(hoverTimer);
+      clearTimeout(roamTimer);
+      dock.disconnect();
       flight.dispose();
-      document.removeEventListener("visibilitychange", tabChanged);
+      document.removeEventListener("visibilitychange", recheck);
       document.removeEventListener("click", click, true);
-      document.removeEventListener("focusin", focusIn);
-      document.documentElement.removeEventListener("pointerleave", shelter);
-      window.removeEventListener("pointermove", point);
-      window.removeEventListener("scroll", flight.align);
-      window.removeEventListener("resize", flight.align);
+      document.removeEventListener("focusin", protectionChanged);
+      document.removeEventListener("close", protectionChanged, true);
+      window.removeEventListener("pointerover", pointerOver);
+      window.removeEventListener("pointerout", pointerOut);
+      window.removeEventListener("scroll", recheck);
+      window.removeEventListener("resize", recheck);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", refocus);
       if (engine.current) engine.current.dispose();

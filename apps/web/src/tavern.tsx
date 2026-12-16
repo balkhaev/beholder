@@ -107,6 +107,7 @@ export function App() {
   }
 
   async function resetConfirmed(key: string) {
+    reactInnkeeper("reset");
     seenReceipts.current.clear();
     setEntries([]);
     setMessages(noMessages);
@@ -270,12 +271,14 @@ export function App() {
   }
 
   function changeHero(id: string) {
+    if (id && id !== heroId) reactInnkeeper("guest");
     if (defaultSelection.current === "reset") defaultSelection.current = "initial";
     setHeroId(id);
     if (!needsRefresh) setMessages(noMessages);
   }
 
   function changeQuantity(value: string) {
+    if (value !== quantity && integer(value)) reactInnkeeper("measure");
     setQuantity(value);
     clearMessage("order");
   }
@@ -288,7 +291,10 @@ export function App() {
 
   function selectItem(id: number) {
     defaultSelection.current = null;
-    if (itemId !== String(id)) changeQuantity("1");
+    if (itemId !== String(id)) {
+      setQuantity("1");
+      clearMessage("order");
+    }
     setItemId(String(id));
     const selected = items.find(row => row.id === id);
     reactInnkeeper(selected?.category === "scroll" && hero && hero.character_class !== "wizard" ? "error" : "selected");
