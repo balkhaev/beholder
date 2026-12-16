@@ -68,15 +68,21 @@ h1 {
   text-wrap: balance;
 }
 
-/* Register: customer strip, inventory and till, then the quieter side tasks. */
+/* Keep the guest before stock in keyboard order on all screens. On wider layouts
+   the guest rail and payment book are two adjoining surfaces of the same till. */
 .counter {
   display: grid;
-  grid-template-columns: minmax(0, 1.27fr) minmax(0, 1fr);
-  grid-template-areas: "hero hero" "stock checkout" "journal loot";
+  grid-template:
+    "stock hero" min-content
+    "stock checkout" auto
+    "journal loot" auto / minmax(0, 1.27fr) minmax(0, 1fr);
   align-items: start;
-  gap: 13px;
+  column-gap: 13px;
 }
-.counter:has(.feedback) { grid-template-areas: "status status" "hero hero" "stock checkout" "journal loot"; }
+.counter:has(> .feedback) {
+  grid-template-areas: "status status" "stock hero" "stock checkout" "journal loot";
+  grid-template-rows: auto min-content auto auto;
+}
 .counter > .feedback { grid-area: status; }
 .counter > .shopper { grid-area: hero; }
 .counter > .menu { grid-area: stock; }
@@ -170,6 +176,12 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
 .ledger input { background: #fff3dc; border-color: #a17d56; }
 .ledger input:disabled { color: #57412f; }
 .ledger :is(button,input,h2):focus-visible { outline-color: #60381e; }
+@media (min-width: 761px) {
+  .counter > :is(.loot, .activity-log) { margin-top: 13px; }
+  .counter > .feedback { margin-bottom: 13px; }
+  .counter > .ledger { border-top: 0; border-radius: 0 0 10px 10px; padding-top: 14px; }
+  .checkout-buyer { display: none; }
+}
 .checkout-heading-row { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .checkout-stamp { color: #815835; border: 1px solid #b68b63; border-radius: 3px; padding: 3px 5px; font-size: .63rem; font-weight: 770; letter-spacing: .1em; text-transform: uppercase; }
 .checkout-back { display: none; }
@@ -220,8 +232,8 @@ footer span { color: var(--gold); margin-right: 4px; }
   .masthead-art { inset-inline-start: 60%; opacity: .69; }
   .masthead-copy { padding: 10px 11px; gap: 8px; }
   .ornament svg { width: 35px; height: 35px; }
-  .counter { grid-template-columns: minmax(0,1fr); grid-template-areas: "hero" "stock" "checkout" "loot" "journal"; gap: 9px; }
-  .counter:has(.feedback) { grid-template-areas: "status" "hero" "stock" "checkout" "loot" "journal"; }
+  .counter { grid-template: "hero" "stock" "checkout" "loot" "journal" / minmax(0, 1fr); gap: 9px; }
+  .counter:has(> .feedback) { grid-template-areas: "status" "hero" "stock" "checkout" "loot" "journal"; grid-template-rows: none; }
   .checkout-stamp { display: none; }
   .checkout-back {
     display: block; min-height: 34px; padding: 3px; border: 0; border-radius: 4px;

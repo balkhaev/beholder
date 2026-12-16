@@ -30,14 +30,21 @@ async function graphics(page, blocked = false) {
     };
     if (typeof WebGL2RenderingContext !== "undefined") {
       let draws = 0;
+      let frameDraws = 0;
+      const clear = WebGL2RenderingContext.prototype.clear;
+      WebGL2RenderingContext.prototype.clear = function (...args) {
+        if (this.canvas?.dataset?.testid === "beholder-canvas") frameDraws = 0;
+        return clear.apply(this, args);
+      };
       for (const name of ["drawElements", "drawArrays", "drawElementsInstanced", "drawArraysInstanced"]) {
         const original = WebGL2RenderingContext.prototype[name];
         WebGL2RenderingContext.prototype[name] = function (...args) {
-          if (this.canvas?.dataset?.testid === "beholder-canvas") draws++;
+          if (this.canvas?.dataset?.testid === "beholder-canvas") { draws++; frameDraws++; }
           return original.apply(this, args);
         };
       }
       window.testDepthDraws = () => draws;
+      window.testDepthFrameDraws = () => frameDraws;
     }
   }, blocked);
 }
@@ -118,6 +125,9 @@ test("actual WebGL pixels reveal opposite three-quarter views rather than a movi
   await expect(poster).toHaveCSS("opacity", "0");
   const idle = await capture(canvas, "idle");
   expect(idle?.filled).toBeGreaterThan(300);
+  const drawCalls = await page.evaluate(() => window.testDepthFrameDraws());
+  expect(drawCalls).toBeGreaterThan(0);
+  expect(drawCalls).toBeLessThan(120);
   await evidence(canvas, "01-anchored-front");
 
   // Start the sweep from the opposite side. Traversing successive synthetic
@@ -145,13 +155,17 @@ test("actual WebGL pixels reveal opposite three-quarter views rather than a movi
   const idleRight = await compare(page, "idle", "right");
   expect(idleLeft.silhouette).toBeGreaterThan(0.08);
   expect(idleRight.silhouette).toBeGreaterThan(0.08);
-  if (process.env.BEHOLDER_DEPTH_EVIDENCE_DIR) console.log({ views, idleLeft, idleRight });
+  if (process.env.BEHOLDER_DEPTH_EVIDENCE_DIR) console.log({ drawCalls, views, idleLeft, idleRight });
 
   await expect(flight).toHaveAttribute("data-flight", "parked", { timeout: 4000 });
-  await page.waitForTimeout(650);
-  const parked = await page.evaluate(() => window.testDepthDraws());
-  await page.waitForTimeout(240);
-  expect(await page.evaluate(() => window.testDepthDraws())).toBe(parked);
+  // Parked is the position; the last damped eye/stalk motion can still finish
+  // on the next few frames. Require a sustained quiet GPU rather than one
+  // frame count at a wall-time guess that varies with the browser's pacing.
+  await expect(async () => {
+    const parked = await page.evaluate(() => window.testDepthDraws());
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.testDepthDraws())).toBe(parked);
+  }).toPass({ timeout: 2400, intervals: [100] });
 });
 
 test("blocked WebGL keeps the visible WebP at its anchor and never requests or animates a model", async ({ page }) => {

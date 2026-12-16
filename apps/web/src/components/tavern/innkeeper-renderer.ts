@@ -1,8 +1,9 @@
 import {
-  ACESFilmicToneMapping, DirectionalLight, Euler, HemisphereLight, Material, MathUtils, Mesh,
-  Object3D, PerspectiveCamera, Quaternion, Scene, Texture, WebGLRenderer,
+  ACESFilmicToneMapping, DirectionalLight, Euler, HemisphereLight, Material, MathUtils, Matrix4, Mesh,
+  Object3D, PerspectiveCamera, Quaternion, Scene, Texture, WebGLRenderer, type BufferGeometry,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FlightMotion } from "./innkeeper-flight";
 
 export type InnkeeperMotion = "selected" | "paid" | "loot" | "error" | "click";
@@ -55,6 +56,57 @@ function rig(model: Object3D, name: string) {
   return { node, rest: node.quaternion.clone(), y: node.position.y, scaleY: node.scale.y };
 }
 
+// Merge only compatible opaque parts sharing a rigid joint and a material.
+// The source GLB and the five independent poses stay unmodified; fewer draw
+// calls keep software WebGL from starving pointer input or the page compositor.
+function batchRig(joints: Object3D[]) {
+  const inputs = new Set<Mesh["geometry"]>();
+  const members = new Set(joints);
+  const local = new Matrix4();
+  const model = joints[0]!;
+  model.updateWorldMatrix(true, true);
+  for (const joint of joints) {
+    const inverse = joint.matrixWorld.clone().invert();
+    const groups = new Map<Material, Map<string, Mesh[]>>();
+    function visit(node: Object3D) {
+      if (node !== joint && (members.has(node) || !node.visible)) return;
+      if (node instanceof Mesh && node.type === "Mesh" && !node.children.length &&
+          !Array.isArray(node.material) && !node.material.transparent && !node.morphTargetInfluences &&
+          !node.geometry.groups.length && node.geometry.drawRange.start === 0 &&
+          node.geometry.drawRange.count === Infinity && node.matrixWorld.determinant() > 0) {
+        const geometry: BufferGeometry = node.geometry;
+        const layout = Object.keys(geometry.attributes).sort().map(name => {
+          const attr = geometry.getAttribute(name);
+          return [name, attr.itemSize, attr.normalized, attr.array.constructor.name];
+        });
+        const key = JSON.stringify([Boolean(geometry.index), layout]);
+        let layouts = groups.get(node.material);
+        if (!layouts) groups.set(node.material, layouts = new Map());
+        const list = layouts.get(key);
+        if (list) list.push(node);
+        else layouts.set(key, [node]);
+      }
+      node.children.forEach(visit);
+    }
+    visit(joint);
+    for (const [material, layouts] of groups) for (const meshes of layouts.values()) {
+      if (meshes.length < 2) continue;
+      const copies = meshes.map(mesh => mesh.geometry.clone().applyMatrix4(local.multiplyMatrices(inverse, mesh.matrixWorld)));
+      const geometry = mergeGeometries(copies);
+      copies.forEach(copy => copy.dispose());
+      if (!geometry) continue;
+      joint.add(new Mesh(geometry, material));
+      for (const mesh of meshes) {
+        inputs.add(mesh.geometry);
+        mesh.removeFromParent();
+      }
+    }
+  }
+  // In case meshes originally shared a geometry, retain it if still used.
+  model.traverse(node => { if (node instanceof Mesh) inputs.delete(node.geometry); });
+  inputs.forEach(geometry => geometry.dispose());
+}
+
 export async function makeInnkeeper({
   host, canvas, context, signal, onReady, onLost,
 }: {
@@ -80,6 +132,7 @@ export async function makeInnkeeper({
     }));
     const plinth = model.getObjectByName("PlinthPivot");
     if (plinth) plinth.visible = false;
+    batchRig([body.node, gaze.node, ...stalks.map(stalk => stalk.node)]);
     renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true, powerPreference: "low-power" });
 
     const scene = new Scene();
@@ -108,6 +161,9 @@ export async function makeInnkeeper({
     let visible = false;
     let sized = false;
     let displayed = false;
+    let bufferWidth = 0;
+    let bufferHeight = 0;
+    let bufferRatio = 0;
     let frame = 0;
     let last = 0;
     let aimX = 0;
@@ -133,27 +189,38 @@ export async function makeInnkeeper({
     };
 
     function wake() {
-      if (visible && !disposed && sized && !frame) frame = requestAnimationFrame(draw);
+      if (!visible || disposed || !sized || frame) return;
+      if (!last) last = performance.now();
+      frame = requestAnimationFrame(draw);
     }
 
     const resize = () => {
       const width = Math.floor(host.clientWidth);
       const height = Math.floor(host.clientHeight);
+      const wasSized = sized;
       sized = width > 0 && height > 0;
       if (!sized || !renderer) return;
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.4);
+      if (width === bufferWidth && height === bufferHeight && ratio === bufferRatio) {
+        if (!wasSized) wake();
+        return;
+      }
+      bufferWidth = width;
+      bufferHeight = height;
+      bufferRatio = ratio;
       const aspect = width / height;
       const halfHeight = frameSize / (2 * Math.min(aspect, 1));
       camera.aspect = aspect;
       camera.fov = 2 * radToDeg * Math.atan(halfHeight / cameraDistance);
       camera.updateProjectionMatrix();
-      renderer.setDrawingBufferSize(width, height, Math.min(window.devicePixelRatio || 1, 1.4));
+      renderer.setDrawingBufferSize(width, height, ratio);
       wake();
     };
 
     function draw(now: number) {
       frame = 0;
       if (!visible || disposed || !renderer) return;
-      const step = last ? Math.min((now - last) / 1000, 0.05) : 1 / 60;
+      const step = Math.max(0.001, (now - last) / 1000);
       last = now;
       x = damp(x, aimX, 11, step);
       y = damp(y, aimY, 11, step);
@@ -179,9 +246,11 @@ export async function makeInnkeeper({
       gazePitch = damp(gazePitch, lookPitch, 16, step);
       gaze.node.scale.y = gaze.scaleY * (1 - 0.56 * blink);
       turn(gaze, gazePitch, gazeYaw);
-      let settling = Math.abs(x - aimX) + Math.abs(y - aimY) + Math.abs(flightYaw - desiredYaw)
-        + Math.abs(flightPitch - desiredPitch) + Math.abs(flightRoll - desiredRoll)
-        + Math.abs(gazeYaw - lookYaw) + Math.abs(gazePitch - lookPitch);
+      // Stop after subpixel motion, not after summing many small per-joint
+      // errors. A settled portrait shouldn't reserve even periodic GPU work.
+      let settling = Math.max(Math.abs(x - aimX), Math.abs(y - aimY), Math.abs(flightYaw - desiredYaw),
+        Math.abs(flightPitch - desiredPitch), Math.abs(flightRoll - desiredRoll),
+        Math.abs(gazeYaw - lookYaw), Math.abs(gazePitch - lookPitch));
       for (let i = 0; i < stalks.length; i++) {
         const stalk = stalks[i]!;
         const side = i - 1;
@@ -193,7 +262,7 @@ export async function makeInnkeeper({
         stalk.yaw = damp(stalk.yaw, yaw, drag, step);
         stalk.roll = damp(stalk.roll, roll, drag, step);
         turn(stalk, stalk.pitch - 0.035 * lift, stalk.yaw, stalk.roll + tilt * side * 0.48);
-        settling += Math.abs(stalk.pitch - pitch) + Math.abs(stalk.yaw - yaw) + Math.abs(stalk.roll - roll);
+        settling = Math.max(settling, Math.abs(stalk.pitch - pitch), Math.abs(stalk.yaw - yaw), Math.abs(stalk.roll - roll));
       }
       try {
         renderer.render(scene, camera);

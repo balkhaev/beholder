@@ -1,4 +1,4 @@
-export type FlightPhase = "parked" | "tracking" | "returning";
+export type FlightPhase = "hidden" | "tracking";
 export type FlightMotion = (vx: number, vy: number, ax: number, ay: number, airborne: boolean) => void;
 type Area = { left: number; top: number; right: number; bottom: number };
 type Position = { x: number; y: number; scale: number };
@@ -6,7 +6,6 @@ type Pointer = { x: number; y: number; control?: Area };
 type Size = { width: number; height: number };
 
 const edge = 9;
-const restAfter = 1600;
 const spring = 16.5;
 const protectedInput = '[type="password"], [autocomplete*="cc-" i], [autocomplete~="current-password" i], ' +
   '[autocomplete~="new-password" i], [autocomplete~="one-time-code" i], input[name*="card" i], input[name="cvv" i], input[name="cvc" i]';
@@ -20,14 +19,18 @@ export function allowFlightTarget(target: EventTarget | null) {
     && !document.querySelector("dialog[open]");
 }
 
-export function mousePoint(event: MouseEvent): Pointer {
-  const target = event.target instanceof Element ? event.target.closest(interaction) : null;
+function pointerAt(x: number, y: number, node: EventTarget | null): Pointer {
+  const target = node instanceof Element ? node.closest(interaction) : null;
   const cluster = target?.closest(".quantity-stepper, .loot-controls, .checkout-payment");
   const rect = (cluster ?? target)?.getBoundingClientRect();
   return {
-    x: event.clientX, y: event.clientY,
+    x, y,
     ...(rect ? { control: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } } : {}),
   };
+}
+
+export function mousePoint(event: MouseEvent): Pointer {
+  return pointerAt(event.clientX, event.clientY, event.target);
 }
 
 function allowedArea(): Area {
@@ -90,16 +93,15 @@ function destination(pointer: Pointer, size: Size, area: Area, previous?: Positi
   return best;
 }
 
-export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (phase: FlightPhase) => void, motion: FlightMotion) {
-  let phase: FlightPhase = "parked";
-  let box = anchor.getBoundingClientRect();
+export function makeFlight(capsule: HTMLElement, changed: (phase: FlightPhase) => void, motion: FlightMotion) {
+  let phase: FlightPhase = "hidden";
+  let box = size();
   let area = allowedArea();
-  let current: Position = { x: box.left, y: box.top, scale: 1 };
+  let current: Position = { x: 0, y: 0, scale: 1 };
   let target = current;
   let pointer: Pointer | undefined;
   let frame = 0;
   let last = 0;
-  let timeout = 0;
   let vx = 0;
   let vy = 0;
   let previousVx = 0;
@@ -107,7 +109,11 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
 
   function still() {
     vx = vy = previousVx = previousVy = 0;
-    motion(0, 0, 0, 0, phase !== "parked");
+    motion(0, 0, 0, 0, phase === "tracking");
+  }
+
+  function size() {
+    return { width: capsule.clientWidth, height: capsule.clientHeight };
   }
 
   function setPhase(next: FlightPhase) {
@@ -124,14 +130,16 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
     last = 0;
   }
   function wake() {
-    if (!frame) frame = requestAnimationFrame(step);
+    if (frame) return;
+    if (!last) last = performance.now();
+    frame = requestAnimationFrame(step);
   }
   function step(now: number) {
     frame = 0;
-    const dt = last ? Math.max(0.001, Math.min((now - last) / 1000, 0.06)) : 1 / 60;
+    // Use real display time: delayed frames don't slow the whole path.
+    const dt = Math.max(0.001, (now - last) / 1000);
     last = now;
-    // Closed-form critically damped tracking: changing the pointer target does
-    // not instantaneously change velocity. The creature accelerates and brakes.
+    // A changed target doesn't reset velocity; the creature accelerates and brakes.
     const falloff = Math.exp(-spring * dt);
     const dx = current.x - target.x;
     const dy = current.y - target.y;
@@ -145,13 +153,12 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
       scale: target.scale + (current.scale - target.scale) * Math.exp(-15 * dt),
     };
     const previous = current;
-    current = phase === "tracking" ? confine(next, box, area) : next;
+    current = confine(next, box, area);
     if (current.x !== next.x) vx = 0;
     if (current.y !== next.y) vy = 0;
     if (Math.abs(current.x - target.x) + Math.abs(current.y - target.y) + Math.abs(current.scale - target.scale) * 30 < 0.62
         && Math.abs(vx) + Math.abs(vy) < 14) {
       current = target;
-      if (phase === "returning") setPhase("parked");
       still();
       last = 0;
     } else {
@@ -168,59 +175,48 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
     show(current);
   }
   function align() {
-    box = anchor.getBoundingClientRect();
+    box = size();
     area = allowedArea();
-    capsule.style.width = box.width + "px";
-    capsule.style.height = box.height + "px";
-    if (phase === "parked") {
-      target = current = { x: box.left, y: box.top, scale: 1 };
-      show(current);
-    } else if (phase === "returning") {
-      park();
-    } else if (pointer) {
-      const next = destination(pointer, box, area, target);
-      if (next) { target = next; wake(); }
-      else park();
-    }
+    if (!pointer) return;
+    const node = document.elementFromPoint(pointer.x, pointer.y);
+    if (!allowFlightTarget(node)) { hide(); return; }
+    pointer = pointerAt(pointer.x, pointer.y, node);
+    const next = destination(pointer, box, area, target);
+    if (next) { target = next; wake(); }
+    else hide();
   }
-  function park(immediate = false) {
-    clearTimeout(timeout);
+
+  function hide() {
     pointer = undefined;
-    target = { x: box.left, y: box.top, scale: 1 };
-    const homeVisible = box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth;
-    if (immediate || !homeVisible || phase === "parked") {
-      unqueue();
-      current = target;
-      show(current);
-      setPhase("parked");
-      still();
-    } else {
-      setPhase("returning");
-      wake();
-    }
+    unqueue();
+    setPhase("hidden");
+    still();
   }
-  align();
+
   return {
     follow(point: Pointer) {
       area = allowedArea();
       const next = destination(point, box, area, phase === "tracking" ? target : undefined);
-      if (!next) { park(); return; }
+      if (!next) { hide(); return; }
       pointer = point;
       target = next;
-      current = confine(current, box, area);
-      setPhase("tracking");
-      clearTimeout(timeout);
-      timeout = window.setTimeout(park, restAfter);
-      wake();
+      if (phase === "hidden") {
+        // Appear beside the pointer, never arrive from a "home" in the header.
+        current = next;
+        show(current);
+        setPhase("tracking");
+      } else {
+        current = confine(current, box, area);
+        wake();
+      }
       return {
         x: Math.tanh((point.x - next.x - box.width * next.scale / 2) / 93),
         y: Math.tanh((point.y - next.y - box.height * next.scale / 2) / 84),
       };
     },
     align,
-    park,
+    hide,
     dispose() {
-      clearTimeout(timeout);
       unqueue();
       pointer = undefined;
     },

@@ -1,13 +1,11 @@
-/* A compact customer token, not another full-width panel. */
+/* Phone: one customer strip above stock. Wide screen: the top edge of the till. */
 .shopper {
-  justify-self: start;
   display: grid;
-  grid-template-columns: minmax(0, 181px) minmax(110px, max-content);
-  width: fit-content;
-  max-width: 100%;
-  gap: 7px;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  min-width: 0;
+  gap: 9px;
   align-items: center;
-  padding: 4px 9px 4px 4px;
+  padding: 4px 12px 4px 4px;
   border: 1px solid #73573d;
   border-radius: 9px;
   background: linear-gradient(105deg, #392b20, #282016 62%);
@@ -67,7 +65,7 @@
   border-inline-start: 1px solid #78583d;
 }
 .wallet-mark { flex: none; color: #e5ba7e; }
-.balance span { color: var(--muted); font-size: .69rem; }
+.balance span { display: block; color: var(--muted); font-size: .69rem; }
 .balance strong {
   display: block;
   color: var(--total);
@@ -76,10 +74,34 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 410px) {
-  .shopper { grid-template-columns: minmax(0, 159px) minmax(92px, max-content); gap: 5px; }
+  .shopper { gap: 6px; }
   .guest-face { grid-template-columns: 29px minmax(0, 1fr) 13px; gap: 6px; }
   .guest-mark { width: 29px; height: 29px; }
   .guest-mark svg { width: 18px; height: 18px; }
   .balance { padding-inline-start: 6px; gap: 5px; }
   .wallet-mark { width: 15px; height: 15px; }
+}
+
+@media (min-width: 761px) {
+  .shopper {
+    --muted: #674d37;
+    --total: #512e17;
+    grid-template-columns: minmax(0, 245px) max-content;
+    justify-content: space-between;
+    padding: 8px clamp(13px, 2.2vw, 23px);
+    border-color: #baa070;
+    border-bottom-color: #b28a5b;
+    border-radius: 10px 10px 0 0;
+    background: linear-gradient(105deg, #efd6ab, #e0be8f);
+    color-scheme: light;
+  }
+  .guest-face { background: #fae9c9; border-color: #aa8558; }
+  .guest-select:not(:has(select:disabled)):hover .guest-face { background: #fff1d6; border-color: #7f5432; }
+  .guest-select:has(select:focus-visible) { outline-color: #60381e; }
+  .guest-identity strong { color: #442817; }
+  .hero-class, .guest-chevron { color: #714c30; }
+  .hero-class[data-character="wizard"] { color: #5f3370; }
+  .hero-class[data-character="rogue"] { color: #36502b; }
+  .balance { padding-inline-start: clamp(8px, 1.1vw, 17px); border-inline-start-color: #af865d; }
+  .wallet-mark { color: #80552f; }
 }

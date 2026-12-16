@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -11,4 +12,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sh docker/check.sh
+      - name: Build and verify startup
+        if: github.event_name == 'push'
+        run: sh docker/check.sh --smoke
+      - name: Full API and browser checks
+        if: github.event_name != 'push'
+        run: sh docker/check.sh

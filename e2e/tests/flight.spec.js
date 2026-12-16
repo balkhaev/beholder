@@ -9,13 +9,37 @@ test.use({
   },
 });
 
-async function ready(page) {
+async function ready(page, limitFrameRate = false) {
   const supported = await page.evaluate(() => !!document.createElement("canvas").getContext("webgl2"));
   test.skip(!supported, "Chromium software WebGL2 is not available on this runner.");
-  await page.addInitScript(() => {
+  await page.addInitScript(limit => {
     Object.defineProperty(navigator, "hardwareConcurrency", { configurable: true, value: 8 });
     Object.defineProperty(navigator, "deviceMemory", { configurable: true, value: 8 });
-  });
+    if (limit) {
+      const raf = window.requestAnimationFrame.bind(window);
+      const cancel = window.cancelAnimationFrame.bind(window);
+      const pending = new Map();
+      let next = 0;
+      let tick = 0;
+      let last = 0;
+      const advance = now => {
+        if (last && now - last < 190) { tick = raf(advance); return; }
+        tick = 0;
+        last = now;
+        const batch = [...pending];
+        for (const [id, callback] of batch) if (pending.delete(id)) callback(now);
+      };
+      window.requestAnimationFrame = callback => {
+        pending.set(++next, callback);
+        if (!tick) tick = raf(advance);
+        return next;
+      };
+      window.cancelAnimationFrame = id => {
+        pending.delete(id);
+        if (!pending.size && tick) { cancel(tick); tick = 0; }
+      };
+    }
+  }, limitFrameRate);
   await page.goto("/");
   const anchor = page.getByTestId("beholder-portrait");
   const flight = page.getByTestId("beholder-flight");
@@ -63,6 +87,17 @@ test("маскот перелетает за мышью, реагирует на
   expect(result.y).toBeCloseTo(home.y, 0);
   expect(await anchor.boundingBox()).toEqual(home);
   await expect(canvas).toHaveCount(1);
+});
+
+test("flight follows and settles on time even when the browser presents only five frames a second", async ({ page }) => {
+  const { anchor, flight } = await ready(page, true);
+  const home = await anchor.boundingBox();
+  const near = await follow(page, flight, 275, 656);
+  expect(Math.hypot(near.x - home.x, near.y - home.y)).toBeGreaterThan(300);
+  await expect(flight).toHaveAttribute("data-flight", "parked", { timeout: 3500 });
+  const result = await flight.boundingBox();
+  expect(result.x).toBeCloseTo(home.x, 0);
+  expect(result.y).toBeCloseTo(home.y, 0);
 });
 
 test("маскот не перекрывает диагностику, не реагирует на защищённые поля и отключается при reduced motion", async ({ page }) => {

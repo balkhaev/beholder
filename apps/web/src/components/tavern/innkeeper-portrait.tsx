@@ -5,7 +5,7 @@ import type { InnkeeperMotion, InnkeeperRenderer } from "./innkeeper-renderer";
 import "./innkeeper-portrait.css";
 
 export type InnkeeperCue = { kind: InnkeeperMotion; at: number };
-type Presentation = "static" | "loading" | "live";
+type Presentation = "unavailable" | "loading" | "live";
 type DeviceInfo = Navigator & {
   deviceMemory?: number;
   connection?: EventTarget & { saveData?: boolean };
@@ -19,26 +19,28 @@ function allowMotion(reduced: MediaQueryList, device: DeviceInfo) {
 }
 
 export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
-  const host = useRef<HTMLDivElement>(null);
   const capsule = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLCanvasElement>(null);
   const engine = useRef<InnkeeperRenderer | null>(null);
   const recent = useRef<InnkeeperCue | null>(cue);
   const reactionTimer = useRef(0);
   const [eligible, setEligible] = useState(false);
-  const [presentation, setPresentation] = useState<Presentation>("static");
-  const [phase, setPhase] = useState<FlightPhase>("parked");
+  const [presentation, setPresentation] = useState<Presentation>("unavailable");
+  const [phase, setPhase] = useState<FlightPhase>("hidden");
   const [reaction, setReaction] = useState<InnkeeperMotion | "idle">("idle");
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const fine = window.matchMedia("(any-pointer: fine)");
     const device = navigator as DeviceInfo;
-    const refresh = () => setEligible(allowMotion(reduced, device));
+    const refresh = () => setEligible(fine.matches && allowMotion(reduced, device));
     refresh();
     reduced.addEventListener("change", refresh);
+    fine.addEventListener("change", refresh);
     device.connection?.addEventListener?.("change", refresh);
     return () => {
       reduced.removeEventListener("change", refresh);
+      fine.removeEventListener("change", refresh);
       device.connection?.removeEventListener?.("change", refresh);
     };
   }, []);
@@ -58,28 +60,27 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
   }, [cue, play]);
 
   useEffect(() => {
-    setPresentation("static");
-    setPhase("parked");
-    const box = host.current;
+    setPresentation("unavailable");
+    setPhase("hidden");
     const overlay = capsule.current;
     const canvas = surface.current;
-    if (!eligible || !box || !overlay || !canvas) return;
+    if (!eligible || !overlay || !canvas) return;
 
     const abort = new AbortController();
-    const fine = window.matchMedia("(any-pointer: fine)");
-    let inView = typeof IntersectionObserver === "undefined";
+
     let focused = true;
     let attempted = false;
+    let unavailable = false;
     let drawn = false;
-    let flightPhase: FlightPhase = "parked";
+    let flightPhase: FlightPhase = "hidden";
     let cancelIdle: (() => void) | undefined;
     let context: WebGL2RenderingContext | null = null;
     const liveTab = () => focused && document.visibilityState === "visible" && !abort.signal.aborted;
-    const canDraw = () => liveTab() && (inView || flightPhase !== "parked");
-    const flight = makeFlight(box, overlay, next => {
+    const canDraw = () => liveTab() && (!drawn || flightPhase === "tracking");
+    const flight = makeFlight(overlay, next => {
       flightPhase = next;
       setPhase(next);
-      if (next === "parked") engine.current?.aim(0, 0);
+      if (next === "hidden") engine.current?.aim(0, 0);
       visibility();
     }, (vx, vy, ax, ay, airborne) => engine.current?.drive(vx, vy, ax, ay, airborne));
 
@@ -88,28 +89,26 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       engine.current?.aim(gaze?.x ?? 0, gaze?.y ?? 0);
     }
     function point(event: PointerEvent) {
-      if (!liveTab() || !fine.matches || event.pointerType !== "mouse" || !drawn) return;
+      if (!liveTab() || unavailable || event.pointerType !== "mouse") return;
       if (!allowFlightTarget(event.target)) { shelter(); return; }
       follow(event);
     }
     function click(event: MouseEvent) {
-      if (!liveTab() || !fine.matches || !drawn || !event.isTrusted || event.button !== 0 || !event.detail ||
+      if (!liveTab() || !drawn || !event.isTrusted || event.button !== 0 || !event.detail ||
           ("pointerType" in event && event.pointerType !== "" && event.pointerType !== "mouse")) return;
       if (!allowFlightTarget(event.target)) { shelter(); return; }
       follow(event);
       play("click", performance.now());
     }
-    function neutral() {
-      flight.park();
-      engine.current?.aim(0, 0);
-    }
     function shelter() {
-      flight.park(true);
-      engine.current?.aim(0, 0);
+      flight.hide();
+    }
+    function focusIn(event: FocusEvent) {
+      if (!allowFlightTarget(event.target)) shelter();
     }
     function blur() {
       focused = false;
-      flight.park(true);
+      flight.hide();
       visibility();
     }
     function refocus() {
@@ -120,12 +119,12 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
 
     function load() {
       cancelIdle = undefined;
-      if (!inView || !liveTab() || attempted) return;
+      if (!liveTab() || attempted) return;
       attempted = true;
       try {
         context = canvas!.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
-      } catch { /* Missing driver or blocked canvas: keep the raster portrait. */ }
-      if (!context) return;
+      } catch { /* Decorative companion stays absent when WebGL is unavailable. */ }
+      if (!context) { unavailable = true; flight.hide(); return; }
       const gl = context;
       setPresentation("loading");
       void import("./innkeeper-renderer").then(async ({ makeInnkeeper }) => {
@@ -136,13 +135,15 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
             if (abort.signal.aborted) return;
             drawn = true;
             setPresentation("live");
+            visibility();
           },
           onLost: () => {
             if (abort.signal.aborted) return;
             engine.current = null;
+            unavailable = true;
             drawn = false;
-            flight.park(true);
-            setPresentation("static");
+            flight.hide();
+            setPresentation("unavailable");
           },
         });
         if (abort.signal.aborted) {
@@ -154,14 +155,17 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
         renderer.setVisible(canDraw());
       }).catch(() => {
         if (!gl.isContextLost()) gl.getExtension("WEBGL_lose_context")?.loseContext();
-        if (!abort.signal.aborted) setPresentation("static");
+        if (!abort.signal.aborted) {
+          unavailable = true;
+          flight.hide();
+          setPresentation("unavailable");
+        }
       });
     }
 
     function visibility() {
       engine.current?.setVisible(canDraw());
-      overlay!.style.visibility = canDraw() ? "" : "hidden";
-      if (!inView || !liveTab()) {
+      if (!liveTab()) {
         cancelIdle?.();
         cancelIdle = undefined;
         return;
@@ -176,66 +180,51 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       }
     }
     function tabChanged() {
-      if (document.visibilityState !== "visible") flight.park(true);
+      if (document.visibilityState !== "visible") flight.hide();
       else flight.align();
       visibility();
     }
 
-    const intersection = typeof IntersectionObserver === "undefined" ? undefined
-      : new IntersectionObserver(([entry]) => { inView = !!entry?.isIntersecting; visibility(); });
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(flight.align);
     const sidebar = document.querySelector(".trace-sidebar");
     const dock = sidebar && typeof MutationObserver !== "undefined"
       ? new MutationObserver(flight.align) : undefined;
     if (sidebar) dock?.observe(sidebar, { attributes: true, attributeFilter: ["hidden", "data-collapsed"] });
-    intersection?.observe(box);
-    resize?.observe(box);
     document.addEventListener("visibilitychange", tabChanged);
     document.addEventListener("click", click, { capture: true, passive: true });
-    document.documentElement.addEventListener("pointerleave", neutral);
+    document.addEventListener("focusin", focusIn);
+    document.documentElement.addEventListener("pointerleave", shelter);
     window.addEventListener("pointermove", point, { passive: true });
     window.addEventListener("scroll", flight.align, { passive: true });
     window.addEventListener("resize", flight.align);
     window.addEventListener("blur", blur);
     window.addEventListener("focus", refocus);
-    fine.addEventListener("change", neutral);
     visibility();
     return () => {
       abort.abort();
       cancelIdle?.();
-      intersection?.disconnect();
-      resize?.disconnect();
       dock?.disconnect();
       flight.dispose();
       document.removeEventListener("visibilitychange", tabChanged);
       document.removeEventListener("click", click, true);
-      document.documentElement.removeEventListener("pointerleave", neutral);
+      document.removeEventListener("focusin", focusIn);
+      document.documentElement.removeEventListener("pointerleave", shelter);
       window.removeEventListener("pointermove", point);
       window.removeEventListener("scroll", flight.align);
       window.removeEventListener("resize", flight.align);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", refocus);
-      fine.removeEventListener("change", neutral);
       if (engine.current) engine.current.dispose();
       else if (context && !context.isContextLost()) context.getExtension("WEBGL_lose_context")?.loseContext();
       engine.current = null;
     };
   }, [eligible, play]);
 
-  return (
-    <>
-      <div ref={host} className="innkeeper-portrait" data-testid="beholder-portrait" data-presentation={presentation}
-        data-flight={phase} data-reaction={reaction} aria-hidden="true">
-        <img className="innkeeper-poster" data-testid="beholder-poster" src="/beholder/portrait.webp"
-          alt="" width="256" height="256" decoding="async" draggable={false} />
-      </div>
-      {eligible && typeof document !== "undefined" && createPortal(
-        <div ref={capsule} className="innkeeper-flight" data-testid="beholder-flight" data-presentation={presentation}
-          data-flight={phase} data-reaction={reaction} aria-hidden="true">
-          <canvas ref={surface} className="innkeeper-canvas" data-testid="beholder-canvas" />
-        </div>,
-        document.body,
-      )}
-    </>
+  if (!eligible || typeof document === "undefined") return null;
+  return createPortal(
+    <div ref={capsule} className="innkeeper-flight" data-testid="beholder-flight" data-presentation={presentation}
+      data-flight={phase} data-reaction={reaction} aria-hidden="true">
+      <canvas ref={surface} className="innkeeper-canvas" data-testid="beholder-canvas" />
+    </div>,
+    document.body,
   );
 }

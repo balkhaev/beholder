@@ -27,7 +27,7 @@ export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal,
         <div className="checkout-ticket">
           <p className={"selection" + (item ? " has-item" : "")}>{item ? item.name : "Выберите товар на складе."}</p>
           <div className="checkout-meta">
-            <span data-testid="checkout-buyer">{hero ? hero.name + " · " + hero.gold_pieces + " gp" : "Герой не выбран"}</span>
+            <span className="checkout-buyer" data-testid="checkout-buyer">{hero ? hero.name + " · " + hero.gold_pieces + " gp" : "Герой не выбран"}</span>
             {item && <span data-testid="checkout-stock">В наличии {item.stock} · {item.price_gp} gp/шт.</span>}
           </div>
         </div>
