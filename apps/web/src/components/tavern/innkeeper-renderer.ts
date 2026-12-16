@@ -4,7 +4,7 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-export type InnkeeperMotion = "selected" | "paid" | "loot" | "error";
+export type InnkeeperMotion = "selected" | "paid" | "loot" | "error" | "click";
 export type InnkeeperRenderer = {
   aim(x: number, y: number): void;
   react(kind: InnkeeperMotion, at: number): void;
@@ -45,7 +45,7 @@ function releaseModel(model: Object3D) {
 function rig(model: Object3D, name: string) {
   const node = model.getObjectByName(name);
   if (!node) throw new Error("Missing portrait rig");
-  return { node, rest: node.quaternion.clone(), y: node.position.y };
+  return { node, rest: node.quaternion.clone(), y: node.position.y, scaleY: node.scale.y };
 }
 
 export async function makeInnkeeper({
@@ -139,14 +139,16 @@ export async function makeInnkeeper({
       last = now;
       x = MathUtils.damp(x, aimX, 10, step);
       y = MathUtils.damp(y, aimY, 10, step);
-      const t = reaction ? Math.max(0, (now - reaction.at) / 790) : 1;
-      const lift = t < 1 ? Math.sin(Math.PI * t) : 0;
       const kind = reaction?.kind;
-      const nod = kind === "paid" ? 0.15 * lift : kind === "selected" ? 0.056 * lift : 0;
+      const t = reaction ? Math.max(0, (now - reaction.at) / (kind === "click" ? 420 : 790)) : 1;
+      const lift = t < 1 ? Math.sin(Math.PI * t) : 0;
+      const blink = kind === "click" && t < 0.6 ? Math.sin(Math.PI * t / 0.6) ** 2 : 0;
+      const nod = kind === "paid" ? 0.15 * lift : kind === "selected" ? 0.056 * lift : kind === "click" ? 0.086 * lift : 0;
       const tilt = kind === "error" ? Math.sin(t * Math.PI * 3) * 0.052 * lift : kind === "loot" ? 0.066 * lift : 0;
-      const height = kind === "loot" ? 0.008 : kind === "paid" ? 0.004 : 0;
+      const height = kind === "loot" ? 0.008 : kind === "paid" ? 0.004 : kind === "click" ? 0.010 : 0;
       body.node.position.y = body.y + height * lift;
       turn(body, -y * 0.023 + nod, x * 0.057, tilt);
+      gaze.node.scale.y = gaze.scaleY * (1 - 0.56 * blink);
       turn(gaze, -y * 0.065, x * 0.10);
       stalks.forEach((stalk, index) => turn(stalk, -y * 0.022 - 0.026 * lift, x * (0.028 + 0.009 * index), tilt * (index - 1) * 0.48));
       try {

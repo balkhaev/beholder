@@ -16,7 +16,7 @@
   user-select: none;
   isolation: isolate;
 }
-.innkeeper-portrait::before {
+.innkeeper-portrait::before, .innkeeper-flight::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -25,10 +25,11 @@
   background: radial-gradient(ellipse at 50% 62%, #9a5d356b, #b37a3f20 54%, transparent 73%);
   transition: opacity .25s ease, filter .25s ease;
 }
-.innkeeper-portrait[data-reaction="selected"]::before { opacity: 1; filter: brightness(1.17); }
-.innkeeper-portrait[data-reaction="paid"]::before { opacity: 1; filter: brightness(1.55); }
-.innkeeper-portrait[data-reaction="loot"]::before { opacity: 1; filter: brightness(1.42) hue-rotate(16deg); }
-.innkeeper-portrait[data-reaction="error"]::before { opacity: 1; filter: brightness(.90) hue-rotate(-19deg); }
+.innkeeper-flight[data-flight="tracking"]::before { opacity: .68; filter: drop-shadow(0 10px 9px #0e0806b0); }
+.innkeeper-portrait[data-reaction="selected"]::before, .innkeeper-flight[data-reaction="selected"]::before { opacity: 1; filter: brightness(1.17); }
+.innkeeper-portrait[data-reaction="paid"]::before, .innkeeper-flight[data-reaction="paid"]::before { opacity: 1; filter: brightness(1.55); }
+.innkeeper-portrait[data-reaction="loot"]::before, .innkeeper-flight[data-reaction="loot"]::before { opacity: 1; filter: brightness(1.42) hue-rotate(16deg); }
+.innkeeper-portrait[data-reaction="error"]::before, .innkeeper-flight[data-reaction="error"]::before { opacity: 1; filter: brightness(.90) hue-rotate(-19deg); }
 .innkeeper-poster, .innkeeper-canvas {
   position: absolute;
   inset: 0;
@@ -39,8 +40,23 @@
 }
 .innkeeper-poster { object-fit: contain; }
 .innkeeper-canvas { opacity: 0; }
-.innkeeper-portrait[data-presentation="live"] .innkeeper-poster { opacity: 0; }
-.innkeeper-portrait[data-presentation="live"] .innkeeper-canvas { opacity: 1; }
+.innkeeper-portrait[data-presentation="live"] .innkeeper-poster { opacity: .30; filter: saturate(.72); }
+.innkeeper-portrait[data-presentation="live"][data-flight="parked"] .innkeeper-poster { opacity: 0; }
+.innkeeper-flight {
+  position: fixed;
+  inset: 0 auto auto 0;
+  transform-origin: top left;
+  pointer-events: none;
+  user-select: none;
+  z-index: 17;
+  isolation: isolate;
+  opacity: 0;
+}
+.innkeeper-flight[data-presentation="live"] { opacity: 1; }
+.innkeeper-flight[data-presentation="live"] .innkeeper-canvas { opacity: 1; }
+.innkeeper-flight[data-flight="parked"]::before { display: none; }
+.innkeeper-flight[data-flight="tracking"], .innkeeper-flight[data-flight="returning"] { will-change: transform; }
+.innkeeper-flight[data-reaction="click"]::before { opacity: .91; filter: brightness(1.34); }
 
 @media (max-width: 760px) {
   .masthead:has(.innkeeper-portrait) { --innkeeper-width: clamp(64px, 18vw, 105px); min-height: 76px; }
@@ -52,5 +68,5 @@
   .masthead:has(.innkeeper-portrait) h1 { font-size: clamp(1.12rem, 4.85vw, 1.30rem); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .innkeeper-portrait::before, .innkeeper-poster, .innkeeper-canvas { transition: none; }
+  .innkeeper-portrait::before, .innkeeper-flight::before, .innkeeper-poster, .innkeeper-canvas { transition: none; }
 }

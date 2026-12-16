@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { allowFlightTarget, makeFlight, mousePoint, type FlightPhase } from "./innkeeper-flight";
 import type { InnkeeperMotion, InnkeeperRenderer } from "./innkeeper-renderer";
 import "./innkeeper-portrait.css";
 
@@ -18,11 +20,14 @@ function allowMotion(reduced: MediaQueryList, device: DeviceInfo) {
 
 export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
   const host = useRef<HTMLDivElement>(null);
+  const capsule = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLCanvasElement>(null);
   const engine = useRef<InnkeeperRenderer | null>(null);
   const recent = useRef<InnkeeperCue | null>(cue);
+  const reactionTimer = useRef(0);
   const [eligible, setEligible] = useState(false);
   const [presentation, setPresentation] = useState<Presentation>("static");
+  const [phase, setPhase] = useState<FlightPhase>("parked");
   const [reaction, setReaction] = useState<InnkeeperMotion | "idle">("idle");
 
   useEffect(() => {
@@ -38,42 +43,84 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
     };
   }, []);
 
+  const play = useCallback((kind: InnkeeperMotion, at: number) => {
+    setReaction(kind);
+    engine.current?.react(kind, at);
+    clearTimeout(reactionTimer.current);
+    reactionTimer.current = window.setTimeout(() => setReaction("idle"), kind === "click" ? 420 : 790);
+  }, []);
+
+  useEffect(() => () => clearTimeout(reactionTimer.current), []);
+
   useEffect(() => {
     recent.current = cue;
-    if (!cue) return;
-    setReaction(cue.kind);
-    engine.current?.react(cue.kind, cue.at);
-    const timer = window.setTimeout(() => setReaction("idle"), 790);
-    return () => window.clearTimeout(timer);
-  }, [cue]);
+    if (cue) play(cue.kind, cue.at);
+  }, [cue, play]);
 
   useEffect(() => {
     setPresentation("static");
+    setPhase("parked");
     const box = host.current;
+    const overlay = capsule.current;
     const canvas = surface.current;
-    if (!eligible || !box || !canvas) return;
+    if (!eligible || !box || !overlay || !canvas) return;
 
     const abort = new AbortController();
     const fine = window.matchMedia("(any-pointer: fine)");
     let inView = typeof IntersectionObserver === "undefined";
+    let focused = true;
     let attempted = false;
+    let drawn = false;
+    let flightPhase: FlightPhase = "parked";
     let cancelIdle: (() => void) | undefined;
     let context: WebGL2RenderingContext | null = null;
-    const canDraw = () => inView && document.visibilityState === "visible" && !abort.signal.aborted;
+    const liveTab = () => focused && document.visibilityState === "visible" && !abort.signal.aborted;
+    const canDraw = () => liveTab() && (inView || flightPhase !== "parked");
+    const flight = makeFlight(box, overlay, next => {
+      flightPhase = next;
+      setPhase(next);
+      if (next === "parked") engine.current?.aim(0, 0);
+      visibility();
+    });
 
-    function point(event: PointerEvent) {
-      if (!canDraw() || !fine.matches || event.pointerType !== "mouse" || !engine.current) return;
-      const rect = box!.getBoundingClientRect();
-      engine.current.aim(
-        Math.tanh((event.clientX - rect.x - rect.width / 2) / Math.max(160, window.innerWidth * 0.26)),
-        Math.tanh((event.clientY - rect.y - rect.height / 2) / 145),
-      );
+    function follow(event: MouseEvent) {
+      const gaze = flight.follow(mousePoint(event));
+      engine.current?.aim(gaze?.x ?? 0, gaze?.y ?? 0);
     }
-    function neutral() { engine.current?.aim(0, 0); }
+    function point(event: PointerEvent) {
+      if (!liveTab() || !fine.matches || event.pointerType !== "mouse" || !drawn) return;
+      if (!allowFlightTarget(event.target)) { shelter(); return; }
+      follow(event);
+    }
+    function click(event: MouseEvent) {
+      if (!liveTab() || !fine.matches || !drawn || !event.isTrusted || event.button !== 0 || !event.detail ||
+          ("pointerType" in event && event.pointerType !== "" && event.pointerType !== "mouse")) return;
+      if (!allowFlightTarget(event.target)) { shelter(); return; }
+      follow(event);
+      play("click", performance.now());
+    }
+    function neutral() {
+      flight.park();
+      engine.current?.aim(0, 0);
+    }
+    function shelter() {
+      flight.park(true);
+      engine.current?.aim(0, 0);
+    }
+    function blur() {
+      focused = false;
+      flight.park(true);
+      visibility();
+    }
+    function refocus() {
+      focused = true;
+      flight.align();
+      visibility();
+    }
 
     function load() {
       cancelIdle = undefined;
-      if (!canDraw() || attempted) return;
+      if (!inView || !liveTab() || attempted) return;
       attempted = true;
       try {
         context = canvas!.getContext("webgl2", { alpha: true, antialias: true, powerPreference: "low-power" });
@@ -84,11 +131,18 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       void import("./innkeeper-renderer").then(async ({ makeInnkeeper }) => {
         if (abort.signal.aborted) return;
         const renderer = await makeInnkeeper({
-          host: box!, canvas: canvas!, context: gl, signal: abort.signal,
-          onReady: () => { if (!abort.signal.aborted) setPresentation("live"); },
+          host: overlay!, canvas: canvas!, context: gl, signal: abort.signal,
+          onReady: () => {
+            if (abort.signal.aborted) return;
+            drawn = true;
+            setPresentation("live");
+          },
           onLost: () => {
+            if (abort.signal.aborted) return;
             engine.current = null;
-            if (!abort.signal.aborted) setPresentation("static");
+            drawn = false;
+            flight.park(true);
+            setPresentation("static");
           },
         });
         if (abort.signal.aborted) {
@@ -106,7 +160,8 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
 
     function visibility() {
       engine.current?.setVisible(canDraw());
-      if (!canDraw()) {
+      overlay!.style.visibility = canDraw() ? "" : "hidden";
+      if (!inView || !liveTab()) {
         cancelIdle?.();
         cancelIdle = undefined;
         return;
@@ -120,37 +175,67 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
         cancelIdle = () => window.clearTimeout(handle);
       }
     }
+    function tabChanged() {
+      if (document.visibilityState !== "visible") flight.park(true);
+      else flight.align();
+      visibility();
+    }
 
     const intersection = typeof IntersectionObserver === "undefined" ? undefined
       : new IntersectionObserver(([entry]) => { inView = !!entry?.isIntersecting; visibility(); });
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(flight.align);
+    const sidebar = document.querySelector(".trace-sidebar");
+    const dock = sidebar && typeof MutationObserver !== "undefined"
+      ? new MutationObserver(flight.align) : undefined;
+    if (sidebar) dock?.observe(sidebar, { attributes: true, attributeFilter: ["hidden", "data-collapsed"] });
     intersection?.observe(box);
-    document.addEventListener("visibilitychange", visibility);
+    resize?.observe(box);
+    document.addEventListener("visibilitychange", tabChanged);
+    document.addEventListener("click", click, { capture: true, passive: true });
     document.documentElement.addEventListener("pointerleave", neutral);
     window.addEventListener("pointermove", point, { passive: true });
-    window.addEventListener("blur", neutral);
+    window.addEventListener("scroll", flight.align, { passive: true });
+    window.addEventListener("resize", flight.align);
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", refocus);
     fine.addEventListener("change", neutral);
     visibility();
     return () => {
       abort.abort();
       cancelIdle?.();
       intersection?.disconnect();
-      document.removeEventListener("visibilitychange", visibility);
+      resize?.disconnect();
+      dock?.disconnect();
+      flight.dispose();
+      document.removeEventListener("visibilitychange", tabChanged);
+      document.removeEventListener("click", click, true);
       document.documentElement.removeEventListener("pointerleave", neutral);
       window.removeEventListener("pointermove", point);
-      window.removeEventListener("blur", neutral);
+      window.removeEventListener("scroll", flight.align);
+      window.removeEventListener("resize", flight.align);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", refocus);
       fine.removeEventListener("change", neutral);
       if (engine.current) engine.current.dispose();
       else if (context && !context.isContextLost()) context.getExtension("WEBGL_lose_context")?.loseContext();
       engine.current = null;
     };
-  }, [eligible]);
+  }, [eligible, play]);
 
   return (
-    <div ref={host} className="innkeeper-portrait" data-testid="beholder-portrait" data-presentation={presentation}
-      data-reaction={reaction} aria-hidden="true">
-      <img className="innkeeper-poster" data-testid="beholder-poster" src="/beholder/portrait.webp"
-        alt="" width="256" height="256" decoding="async" draggable={false} />
-      {eligible && <canvas ref={surface} className="innkeeper-canvas" data-testid="beholder-canvas" />}
-    </div>
+    <>
+      <div ref={host} className="innkeeper-portrait" data-testid="beholder-portrait" data-presentation={presentation}
+        data-flight={phase} data-reaction={reaction} aria-hidden="true">
+        <img className="innkeeper-poster" data-testid="beholder-poster" src="/beholder/portrait.webp"
+          alt="" width="256" height="256" decoding="async" draggable={false} />
+      </div>
+      {eligible && typeof document !== "undefined" && createPortal(
+        <div ref={capsule} className="innkeeper-flight" data-testid="beholder-flight" data-presentation={presentation}
+          data-flight={phase} data-reaction={reaction} aria-hidden="true">
+          <canvas ref={surface} className="innkeeper-canvas" data-testid="beholder-canvas" />
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
