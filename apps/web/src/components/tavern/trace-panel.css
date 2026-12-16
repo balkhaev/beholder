@@ -19,23 +19,60 @@
     width: auto;
   }
 }
-body:has(.trace-dialog[open]) { overflow: hidden; }
-
-.trace-dialog {
+body { --trace-sidebar-width: clamp(350px, 29vw, 455px); }
+.trace-sidebar {
   box-sizing: border-box;
-  width: min(760px, 100%);
-  max-width: 100%; max-height: 100%;
+  width: var(--trace-sidebar-width);
   height: 100dvh;
-  position: fixed; inset: 0 0 0 auto; margin: 0;
-  padding: clamp(14px, 3.2vw, 29px);
-  padding-top: max(clamp(14px, 3.2vw, 29px), env(safe-area-inset-top));
-  padding-bottom: max(clamp(14px, 3.2vw, 29px), env(safe-area-inset-bottom));
-  border: 0; border-left: 1px solid #78583e;
-  color: #f7ecdb; background: #241b14;
-  box-shadow: -14px 0 50px #110c09a5;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 18;
+  padding: max(15px, env(safe-area-inset-top)) 16px max(14px, env(safe-area-inset-bottom));
+  border-inline-start: 1px solid #78583e;
+  color: #f7ecdb;
+  background: #241b14;
+  box-shadow: -12px 0 32px #110c0960;
+}
+.trace-sidebar[hidden] { display: none; }
+.trace-contents {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 3px 4px 8px;
+  scrollbar-color: #8e6d4c #2b2118;
   overscroll-behavior: contain;
 }
-.trace-dialog::backdrop { background: #110c097a; }
+.trace-heading-actions { display: flex; flex: none; gap: 5px; }
+.trace-compact { display: none !important; }
+.trace-trigger[aria-expanded="true"] { border-color: #efbd7c; color: #fff1d2; background: #573e28; }
+
+@media (min-width: 1060px) {
+  body:has(> .trace-sidebar:not([hidden])) .page {
+    --trace-page-gutter: max(0px, calc((100% - var(--trace-sidebar-width) - 1190px) / 2));
+    margin-inline: var(--trace-page-gutter) calc(var(--trace-sidebar-width) + var(--trace-page-gutter));
+  }
+  body:has(> .trace-sidebar:not([hidden])) .success-toast {
+    right: calc(var(--trace-sidebar-width) + 18px);
+  }
+}
+@media (max-width: 1059px) {
+  .trace-sidebar {
+    inset: auto 0 0;
+    width: 100%;
+    height: var(--trace-dock-size);
+    padding: 6px max(12px, env(safe-area-inset-right)) max(5px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    border: 0;
+    border-top: 1px solid #896544;
+    box-shadow: 0 -7px 25px #110c0960;
+  }
+  .trace-sidebar .trace-heading { align-items: center; padding-bottom: 5px; }
+  .trace-sidebar .trace-heading h2 { font-size: 1.16rem; margin-block: 0; }
+  .trace-sidebar .trace-heading .eyebrow, .trace-sidebar .trace-heading p { display: none; }
+  .trace-sidebar .trace-compact { display: grid !important; }
+  .trace-sidebar[data-collapsed="true"] .trace-contents { display: none; }
+  body:has(> .trace-sidebar:not([hidden])) .page { padding-bottom: calc(var(--trace-dock-size) + 22px); }
+}
 .trace-heading {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
   border-bottom: 1px solid #5b4330; padding-bottom: 15px;
@@ -65,13 +102,13 @@ body:has(.trace-dialog[open]) { overflow: hidden; }
 .trace-text-button:hover:not(:disabled) { background: #4a3323; }
 .trace-text-button:disabled { opacity: .48; }
 .trace-grid {
-  display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr);
-  gap: 14px; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 10px; align-items: start;
 }
 .trace-list {
   list-style: none; margin: 0; padding: 3px;
   display: grid; gap: 5px;
-  max-height: max(175px, calc(100dvh - 190px)); overflow: auto; overscroll-behavior: contain;
+  max-height: 174px; overflow: auto; overscroll-behavior: contain;
   scrollbar-color: #8e6d4c #2b2118;
 }
 .trace-entry {
@@ -114,7 +151,6 @@ body:has(.trace-dialog[open]) { overflow: hidden; }
 .trace-copy-row span { font-size: .72rem; }
 
 .trace-waterfall { margin-top: 8px; border-top: 1px solid #5c4330; padding-top: 10px; }
-.trace-waterfall h4 { margin: 0 0 8px; font-size: .84rem; }
 .trace-waterfall dl { margin: 0; display: grid; gap: 7px; }
 .trace-layer {
   display: grid; grid-template-columns: minmax(84px, .75fr) minmax(1.4rem, 1fr) minmax(4.5rem, max-content);
@@ -132,10 +168,84 @@ body:has(.trace-dialog[open]) { overflow: hidden; }
 .trace-layer[data-layer="pg"] .trace-bar > span { background: #a7c393; }
 .trace-waterfall p { margin-top: 10px; font-size: .72rem; }
 
-@media (max-width: 600px) {
-  .trace-dialog { border-left: 0; }
-  .trace-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .trace-list { max-height: min(177px, 28dvh); }
-  .trace-summary { margin-block: 0 4px; }
+@media (max-width: 1059px) {
+  .trace-list { max-height: min(115px, 15dvh); }
+  .trace-summary { margin-block: 0 2px; }
   .trace-detail { padding: 10px; }
+}
+@media (min-width: 625px) and (max-width: 1059px) {
+  .trace-grid { grid-template-columns: minmax(180px, .75fr) minmax(0, 1.25fr); }
+}
+.trace-filters {
+  display: flex; gap: 5px; align-items: center;
+  margin-bottom: 7px;
+}
+.trace-filters button {
+  min-height: 33px; border: 1px solid #73553a; border-radius: 6px; padding: 2px 8px;
+  background: #2f241b; color: #ecd5b7; font-size: .73rem; font-weight: 690;
+}
+.trace-filters button[aria-pressed="true"], .trace-filters button:hover {
+  border-color: #c0925a; background: #503723; color: #fff0d6;
+}
+.trace-filters .trace-follow { margin-inline-start: auto; }
+
+/* Each hop distinguishes evidence from absence of a reply. */
+.trace-route, .trace-db {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #5c4330;
+}
+.trace-route h4, .trace-db h4 { margin: 0 0 8px; font-size: .85rem; }
+.trace-progression, .trace-db-list { list-style: none; margin: 0; padding: 0; }
+.trace-hop {
+  position: relative; isolation: isolate;
+  display: grid; grid-template-columns: 19px minmax(0, 1fr) max-content; gap: 7px;
+  align-items: start; padding: 4px 0 7px; color: #e6d0b1;
+}
+.trace-hop:not(:last-child)::after {
+  content: ""; z-index: -1; position: absolute; width: 1px;
+  inset-block: 12px -10px; inset-inline-start: 9px; background: #846746;
+}
+.trace-hop-dot {
+  width: 19px; height: 19px; display: grid; place-items: center; border-radius: 50%;
+  border: 1px solid #806346; background: #3a2a1e; color: #e9c69a;
+  font-size: .63rem; font-weight: 740;
+}
+.trace-hop[data-evidence="observed"] .trace-hop-dot { background: #4a5031; border-color: #9fa56d; color: #f0efc9; }
+.trace-hop[data-evidence="unknown"] .trace-hop-dot, .trace-hop[data-evidence="not-observed"] .trace-hop-dot { border-style: dashed; }
+.trace-hop-copy { min-width: 0; display: grid; gap: 2px; padding-top: 1px; }
+.trace-hop-copy strong, .trace-hop-duration { font-size: .76rem; }
+.trace-hop-copy span { color: #dcc4a6; font-size: .71rem; line-height: 1.24; }
+.trace-hop-duration, .trace-db-duration { color: #f1d8ae; font-variant-numeric: tabular-nums; align-self: start; }
+.trace-flow-result {
+  margin-top: 4px; padding: 6px 8px; border: 1px solid #76583a; border-radius: 5px;
+  background: #39291c; color: #f2debf; font-size: .75rem; line-height: 1.35;
+}
+.trace-flow-result p + p { margin-top: 3px; }
+.trace-db-list { border-block: 1px solid #684e36; }
+.trace-db-step {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 3px 7px;
+  padding: 6px 2px; font-size: .73rem; line-height: 1.2;
+}
+.trace-db-step + .trace-db-step { border-top: 1px solid #5c4431; }
+.trace-db-step-name { font-weight: 690; min-width: 0; overflow-wrap: anywhere; }
+.trace-db-offset, .trace-db-hint { color: #d3bca0; font-size: .69rem; }
+.trace-db-outcome { color: #d9e7ad; justify-self: end; }
+.trace-db-step[data-outcome="error"] .trace-db-outcome { color: #ffbc9b; }
+.trace-db-hint { margin-top: 6px; line-height: 1.4; }
+.trace-waterfall summary {
+  cursor: pointer; color: #f0d7b1; font-size: .80rem; font-weight: 690; min-height: 28px;
+}
+.trace-waterfall[open] summary { margin-bottom: 5px; }
+
+@media (max-width: 1059px) {
+  /* Native scroll-into-view and keyboard navigation both reserve the dock. */
+  html:has(> body > .trace-sidebar:not([hidden])) { scroll-padding-block-end: calc(var(--trace-dock-size) + 10px); }
+  html { --trace-dock-size: min(42dvh, 360px); }
+  html:has(> body > .trace-sidebar[data-collapsed="true"]:not([hidden])) {
+    --trace-dock-size: max(57px, calc(51px + env(safe-area-inset-bottom)));
+  }
+}
+@media (min-width: 761px) and (max-width: 1059px) {
+  body:has(> .trace-sidebar:not([hidden])) .success-toast { bottom: calc(var(--trace-dock-size) + 10px); }
 }

@@ -1,0 +1,61 @@
+.activity-entries .activity-row {
+  display: block;
+  padding: 0;
+}
+.activity-entries[data-expanded="true"] { max-height: min(390px, 60dvh); }
+.activity-entry-trigger {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 29px minmax(0, 1fr) max-content 15px;
+  min-height: 47px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  text-align: start;
+}
+.activity-entry-trigger:focus-visible { outline-offset: -2px; }
+.activity-entry-trigger:hover, .activity-entry-trigger[aria-expanded="true"] {
+  background: #443222;
+}
+.entry-description > span { color: #f3e7d4; font-size: .84rem; font-weight: 650; }
+.activity-chevron { color: #edc794; }
+.activity-detail {
+  margin: 4px 3px 8px 36px;
+  padding: 9px;
+  border: 1px solid #6f5237;
+  border-radius: 6px;
+  color: #efdfc6;
+  background: #211911;
+  font-size: .78rem;
+}
+.activity-receipt { display: grid; gap: 5px; margin: 0; }
+.activity-receipt > div { display: grid; grid-template-columns: minmax(5rem, .8fr) minmax(0, 1.2fr); gap: 7px; }
+.activity-receipt dt, .activity-trace-unavailable { color: #d3bda1; }
+.activity-receipt dd { margin: 0; overflow-wrap: anywhere; }
+.activity-requests-title { margin: 8px 0 3px; font-size: .78rem; font-weight: 700; color: #ffe3b5; }
+.activity-requests { padding: 0; margin: 0; list-style: none; }
+.activity-trace-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 5px;
+  min-height: 35px;
+  color: #f5dab0;
+  border: 0;
+  border-top: 1px solid #5a4530;
+  background: transparent;
+  text-align: start;
+}
+.activity-trace-link:hover { background: #4a3323; }
+.activity-trace-link span:last-child { white-space: nowrap; color: #d7c09d; font-size: .72rem; }
+.activity-trace-unavailable { margin-top: 5px; font-size: .74rem; }
+@media (max-width: 760px) {
+  .activity-entry-trigger { grid-template-columns: 24px minmax(0, 1fr) max-content 13px; gap: 6px; }
+  .activity-detail { margin-inline-start: 2px; }
+}

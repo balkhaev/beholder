@@ -13,7 +13,7 @@ import { PurchaseForm } from "./components/tavern/purchase-form";
 import { TavernHeader } from "./components/tavern/tavern-header";
 import type { InnkeeperCue } from "./components/tavern/innkeeper-portrait";
 import { TracePanel } from "./components/tavern/trace-panel";
-import { tracedFetch } from "./tavern-trace";
+import { createTraceLinks, tracedFetch, type TraceContext } from "./tavern-trace";
 
 import { ActivityLog } from "./components/tavern/activity-log";
 import { SuccessToast, type Toast } from "./components/tavern/success-toast";
@@ -73,10 +73,10 @@ export function App() {
   const subtotal = item && units ? BigInt(item.price_gp) * BigInt(units) : null;
   const saving = subtotal !== null && estimated !== null ? subtotal - estimated : 0n;
 
-  async function refresh(scope: "all" | keyof Lists = "all") {
+  async function refresh(scope: "all" | keyof Lists = "all", context?: TraceContext) {
     const [nextHeroes, nextItems] = await Promise.allSettled([
-      scope === "menu" ? undefined : getList("adventurers"),
-      scope === "adventurers" ? undefined : getList("menu"),
+      scope === "menu" ? undefined : getList("adventurers", context),
+      scope === "adventurers" ? undefined : getList("menu", context),
     ] as const);
     // Keep the current counter together until both requested reads settle.
     if (nextHeroes.status === "fulfilled" && nextHeroes.value) {
@@ -105,7 +105,7 @@ export function App() {
     setLootSubmitAttempted(false);
     setToast({ key: "reset-" + key, title: "Демо сброшено", message: "Балансы и остатки возвращены к исходным." });
     try {
-      await refresh();
+      await refresh("all", { cause: "reset" });
     } catch {
       setLoadError({
         title: "Демо сброшено",
@@ -166,7 +166,7 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(operation.payload),
         signal: AbortSignal.timeout(15000),
-      });
+      }, { links: operation.traceLinks });
       const result = await response.json();
       if (response.status >= 500) throw new Error("unknown outcome");
       if (!response.ok) {
@@ -175,7 +175,7 @@ export function App() {
         let info = describeTavernError(code, context);
         if (info.refresh) {
           try {
-            await refresh(info.refresh);
+            await refresh(info.refresh, { cause: operation.kind, links: operation.traceLinks });
             if (code === "out_of_stock") info = describeTavernError(code, { ...context, refreshed: "updated" });
           } catch {
             setNeedsRefresh(true);
@@ -193,19 +193,19 @@ export function App() {
             !Number.isSafeInteger(orderReceipt.total_gp) || orderReceipt.total_gp < 0 ||
             !Number.isSafeInteger(orderReceipt.quantity) || orderReceipt.quantity < 1) throw new Error("invalid receipt");
           record({ kind: "order", id: orderReceipt.id, heroName: operation.heroName, itemName: operation.itemName,
-            recordedAt: Date.now(), amount: orderReceipt.total_gp, quantity: orderReceipt.quantity });
+            recordedAt: Date.now(), amount: orderReceipt.total_gp, quantity: orderReceipt.quantity, traceLinks: operation.traceLinks });
         } else {
           const lootReceipt = result as LootReceipt;
           if (!Number.isSafeInteger(lootReceipt.id) || !Number.isSafeInteger(lootReceipt.gold_earned) ||
             lootReceipt.gold_earned < 1 || !Number.isSafeInteger(lootReceipt.gold_pieces)) throw new Error("invalid receipt");
-          record({ kind: "loot", id: lootReceipt.id, heroName: operation.heroName, recordedAt: Date.now(), amount: lootReceipt.gold_earned });
+          record({ kind: "loot", id: lootReceipt.id, heroName: operation.heroName, recordedAt: Date.now(), amount: lootReceipt.gold_earned, balanceAfter: lootReceipt.gold_pieces, traceLinks: operation.traceLinks });
           setEarned("");
           setLootSubmitAttempted(false);
           // Use the server's value immediately, even if the following GET fails.
           setHeroes((list) => list.map((row) => row.id === lootReceipt.adventurer_id ? { ...row, gold_pieces: lootReceipt.gold_pieces } : row));
         }
         try {
-          await refresh(operation.kind === "order" ? "all" : "adventurers");
+          await refresh(operation.kind === "order" ? "all" : "adventurers", { cause: operation.kind, links: operation.traceLinks });
         } catch {
           setLoadError(describeTavernError("refresh_after_success_failed"));
         }
@@ -231,6 +231,7 @@ export function App() {
       kind: "order",
       path: "/api/v1/orders",
       heroName: hero.name,
+      traceLinks: createTraceLinks(),
       itemName: item.name,
       payload: { idempotency_key: idempotencyKey(), adventurer_id: hero.id, item_id: item.id, quantity: units },
     });
@@ -247,6 +248,7 @@ export function App() {
       kind: "loot",
       path: "/api/v1/adventurers/" + encodeURIComponent(hero.id) + "/loot",
       heroName: hero.name,
+      traceLinks: createTraceLinks(),
       payload: { idempotency_key: idempotencyKey(), gold_earned: amount },
     });
   }
@@ -282,7 +284,9 @@ export function App() {
         heading?.focus({ preventScroll: true });
         const primary = document.getElementById("checkout-primary");
         const bounds = primary?.getBoundingClientRect();
-        if (primary && bounds && (bounds.bottom > window.innerHeight - 12 || bounds.top < 12)) {
+        const dock = document.querySelector(".trace-sidebar:not([hidden])")?.getBoundingClientRect();
+        const visibleBottom = dock && dock.top > 0 ? Math.min(window.innerHeight, dock.top) : window.innerHeight;
+        if (primary && bounds && (bounds.bottom > visibleBottom - 12 || bounds.top < 12)) {
           primary.scrollIntoView({
             block: "nearest",
             behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",

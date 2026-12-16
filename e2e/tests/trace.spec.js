@@ -17,10 +17,11 @@ test("trace panel preserves focus and shows actual browser, API and database tim
   const result = page.waitForResponse(MENU);
   await page.goto("/");
   const trigger = page.getByRole("button", { name: "Диагностика запросов" });
-  const panel = page.getByRole("dialog", { name: "Диагностика запросов" });
+  const panel = page.getByRole("complementary", { name: "Диагностика запросов" });
   await trigger.click();
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId("trace-close")).toBeFocused();
+  await expect(page.getByTestId("hero-select")).toBeVisible();
   const request = traceRows(page, "menu");
   try {
     await request.click();
@@ -36,6 +37,19 @@ test("trace panel preserves focus and shows actual browser, API and database tim
   expect(await response.headerValue("x-trace-id")).toBe(traceId);
   await expect(request).toHaveAttribute("data-outcome", "ok");
   await expect(panel.getByTestId("trace-id")).toHaveText(traceId);
+  const proof = panel.getByTestId("trace-progression");
+  await expect(proof.getByTestId("trace-hop-browser")).toHaveText(/HTTP 200/);
+  const proxy = await response.headerValue("x-beholder-proxy");
+  await expect(proof.getByTestId("trace-hop-nginx")).toHaveAttribute("data-evidence", proxy === "nginx" ? "observed" : "unknown");
+  const upstream = await response.headerValue("x-upstream-status");
+  if (proxy === "nginx" && upstream) await expect(proof.getByTestId("trace-hop-nginx")).toContainText("HTTP " + upstream);
+  await expect(proof.getByTestId("trace-hop-hono")).toHaveAttribute("data-evidence", "observed");
+  await expect(proof.getByTestId("trace-hop-postgres")).toHaveAttribute("data-evidence", "observed");
+  await expect(panel.getByTestId("trace-flow-result")).toContainText("Данные получены");
+  const step = panel.getByTestId("trace-db-steps").getByTestId("trace-db-step");
+  await expect(step).toHaveAttribute("data-operation", "pg.menu.list");
+  await expect(step).toHaveAttribute("data-outcome", "ok");
+  await panel.getByText("Замеры по слоям", { exact: true }).click();
   for (const layer of ["browser", "app", "pg"]) {
     await expect(panel.getByTestId("trace-timing-" + layer)).toHaveText(/\d.* (мс|с)$/);
   }
@@ -85,23 +99,46 @@ test("mobile order retry retains idempotency but has an independent trace", asyn
   await expect(panel.getByTestId("trace-id")).toHaveText("Сервер не подтвердил");
   await expect(panel.getByTestId("trace-timing-app")).toHaveText("Нет данных");
   await expect(panel.getByTestId("trace-copy-id")).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await expect(panel.getByTestId("trace-hop-nginx")).toHaveAttribute("data-evidence", "unknown");
+  await expect(panel.getByTestId("trace-hop-hono")).toHaveAttribute("data-evidence", "unknown");
+  await panel.getByTestId("trace-filter-errors").click();
+  await expect(panel.getByTestId("trace-entry")).toHaveCount(1);
 
+  // The expanded dock remains open. Scroll the main content, then use its ordinary action.
+  await retry.evaluate(element => element.scrollIntoView({ block: "center" }));
+  const [retryBounds, dockBounds] = await Promise.all([retry.boundingBox(), panel.boundingBox()]);
+  expect(retryBounds.y + retryBounds.height).toBeLessThan(dockBounds.y);
   await retry.click();
   await expect(page.getByTestId("hero-balance")).toHaveText(`${hero.gold_pieces - potion.price_gp} gp`);
   expect(attempts).toHaveLength(2);
   expect(attempts[1].body).toEqual(attempts[0].body);
   expect(attempts[1].parent).not.toBe(attempts[0].parent);
   await expect(page.getByTestId("success-toast")).toBeVisible();
-  await trigger.click({ timeout: 2500 });
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute("data-collapsed", "false");
+  await expect(orders).toHaveCount(1);
+  await panel.getByRole("button", { name: /^Все/ }).click();
+  const reports = panel.getByTestId("trace-entry");
+  const refreshed = reports.filter({ hasText: "Остатки товаров" }).first();
+  await refreshed.click();
+  await expect(panel.getByTestId("trace-cause")).toHaveText("После запроса покупки");
   await expect(orders).toHaveCount(2);
   await orders.first().click();
   await expect(orders.first()).toHaveAttribute("data-outcome", "ok");
   await expect(panel.getByTestId("trace-id")).toHaveText(serverId);
   await expect(panel.getByTestId("trace-id")).toHaveText(attempts[1].parent.match(parentId)[1]);
+  await expect(panel.getByTestId("trace-flow-replay")).toBeVisible();
+  await expect(panel.getByTestId("trace-db-steps").locator('[data-operation="pg.receipt.lookup"]')).toBeVisible();
   await expect(panel).not.toContainText(attempts[1].body.idempotency_key);
   await expect(panel).not.toContainText(hero.name);
   await expect(panel).not.toContainText(potion.name);
   await expect(panel).not.toContainText("/api/v1");
   expect(await panel.evaluate(el => el.scrollWidth)).toBe(390);
+  await panel.getByRole("button", { name: "Свернуть диагностику" }).click();
+  await expect(panel).toHaveAttribute("data-collapsed", "true");
+  await panel.getByRole("button", { name: "Развернуть диагностику" }).click();
+  await expect(panel).toHaveAttribute("data-collapsed", "false");
+  await page.keyboard.press("Escape");
+  await expect(panel).not.toBeVisible();
+  await expect(trigger).toBeFocused();
 });

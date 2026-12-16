@@ -6,7 +6,9 @@ import { migrate } from "@beholder/db/migrate";
 import { seed } from "@beholder/db/seed";
 import { adventurers, idempotencyRecords, items, loot, orders } from "@beholder/db/schema/index";
 import { eq, sql } from "drizzle-orm";
+import { Hono } from "hono";
 import { createApp } from "../src/app";
+import { observeLedger, traceRequests, traceResult, type TraceEnv } from "../src/tracing";
 import { fingerprint, idempotent, orderTotal, purchase } from "../src/ledger";
 
 const orderPath = "/api/v1/orders";
@@ -562,4 +564,193 @@ test("PostgreSQL timing reflects an actual wait for a table lock", async (t) => 
     control.resolve();
     await lock;
   }
+});
+
+type Flow = {
+  v: 1;
+  route: string;
+  method: string;
+  status: number;
+  result?: string;
+  replayed?: true;
+  spans: [string, number, number, "ok" | "error"][];
+  truncated: boolean;
+};
+
+function responseFlow(response: Response): Flow {
+  const header = response.headers.get("x-beholder-flow");
+  assert.ok(header);
+  assert.match(header, /^[\x20-\x7e]+$/);
+  assert.ok(Buffer.byteLength(header) <= 3072);
+  const flow = JSON.parse(header) as Flow;
+  assert.equal(flow.v, 1);
+  assert.equal(flow.status, response.status);
+  assert.ok(flow.spans.length <= 24);
+  const appTime = Number(response.headers.get("server-timing")?.match(/app;dur=(\d+\.\d+)/)?.[1]);
+  assert.ok(Number.isFinite(appTime));
+  let prev = -1;
+  for (const [operation, start, duration, outcome] of flow.spans) {
+    assert.match(operation, /^pg\.[a-z.]+$/);
+    assert.ok(Number.isFinite(start) && start >= 0 && start >= prev);
+    assert.ok(Number.isFinite(duration) && duration >= 0 && start + duration <= appTime + .025);
+    assert.ok(outcome === "ok" || outcome === "error");
+    prev = start;
+  }
+  return flow;
+}
+
+const operations = (flow: Flow) => flow.spans.map(([op]) => op);
+
+test("detailed flow shows only real order operations, committed reply, and receipt replay", async (t) => {
+  const { db, app } = await setup(t);
+  const input = requestOrder("synthetic-body-marker", 1, 1, 3);
+  const init = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json", traceparent: validTraceparent,
+      Cookie: "example=synthetic-cookie-marker", Authorization: "synthetic-authorization-marker",
+    },
+    body: JSON.stringify(input),
+  };
+  const order = await app.request(orderPath + "?query=synthetic-query-marker", init);
+  const flow = responseFlow(order);
+  assert.deepEqual([flow.route, flow.method, flow.status, flow.result], ["order", "POST", 201, "paid"]);
+  assert.deepEqual(operations(flow), [
+    "pg.transaction", "pg.receipt.claim", "pg.item.lock", "pg.adventurer.lock", "pg.item.decrement",
+    "pg.adventurer.debit", "pg.order.insert", "pg.receipt.store",
+  ]);
+  assert.equal(flow.replayed, undefined);
+  assert.ok(flow.spans.every((span) => span[3] === "ok"));
+  const [outer, ...inner] = flow.spans;
+  assert.ok(outer && inner.every((span) => span[1] >= outer[1] && span[1] + span[2] <= outer[1] + outer[2] + .025));
+  assert.equal(order.headers.get("x-trace-id"), sampleTrace);
+  assert.equal(order.headers.get("x-beholder-proxy"), null);
+  assert.equal(order.headers.get("x-upstream-status"), null);
+  assert.doesNotMatch(order.headers.get("x-beholder-flow")!, /synthetic|\/api\/|cookie|authorization|\"id\"|gold_pieces|total_gp|schema|query=|SELECT\s|UPDATE\s|INSERT\s|127\.0\.0\.1/i);
+  const receipt = await order.json();
+
+  const replay = await app.request(orderPath, init);
+  const replayFlow = responseFlow(replay);
+  assert.equal(replayFlow.result, "idempotent_replay");
+  assert.equal(replayFlow.replayed, true);
+  assert.deepEqual(operations(replayFlow), ["pg.transaction", "pg.receipt.claim", "pg.receipt.lookup"]);
+  assert.deepEqual(await replay.json(), receipt);
+  await assertGold(db, 1, 81n);
+  await assertStock(db, 1, 9n);
+});
+
+test("detailed flow shows where business rejection ended and which guarded requests never attempted PostgreSQL", async (t) => {
+  const { app } = await setup(t);
+  const scroll = requestOrder("scroll-flow-fixture", 1, 2, 1);
+  const blocked = responseFlow(await post(app, orderPath, scroll));
+  assert.equal(blocked.result, "cannot_read_magic");
+  assert.equal(blocked.status, 403);
+  assert.deepEqual(operations(blocked), ["pg.transaction", "pg.receipt.claim", "pg.item.lock", "pg.adventurer.lock", "pg.receipt.store"]);
+  const again = responseFlow(await post(app, orderPath, scroll));
+  assert.equal(again.result, "cannot_read_magic");
+  assert.equal(again.replayed, true);
+  assert.deepEqual(operations(again), ["pg.transaction", "pg.receipt.claim", "pg.receipt.lookup"]);
+
+  const invalid = await app.request(orderPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{" });
+  const denied = await app.request(orderPath, { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://example.test" }, body: "{}" });
+  const wrongType = await app.request(orderPath, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "normal unsupported text" });
+  const tooLarge = await app.request(orderPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fixture: "x".repeat(9000) }) });
+  for (const [res, result] of [[invalid, "invalid_request"], [denied, "forbidden_origin"], [wrongType, "unsupported_media_type"], [tooLarge, "request_too_large"]] as const) {
+    const meta = responseFlow(res);
+    assert.equal(meta.result, result);
+    assert.deepEqual(meta.spans, []);
+    assert.equal(traceTimings(res).pg, undefined);
+  }
+  const gone = responseFlow(await app.request("/no-such-route/path-marker"));
+  assert.equal(gone.route, "unmatched");
+  assert.equal(gone.result, "not_found");
+});
+
+test("detailed flow observes actual storage error and never marks an order committed after rollback", async (t) => {
+  const { db, app } = await setup(t);
+  // A local, disposable fixture introduces a predictable order insert failure
+  // after previous statements have run. It is not a request/data override.
+  await db.execute(sql.raw("ALTER TABLE orders ADD CONSTRAINT diagnostic_fixture_failure CHECK (quantity <> 1)"));
+  const res = await post(app, orderPath, requestOrder("rollback-flow-fixture", 1, 1, 1));
+  assert.equal(res.status, 500);
+  const flow = responseFlow(res);
+  assert.equal(flow.result, "internal_error");
+  assert.deepEqual(flow.spans.map(([op, , , outcome]) => [op, outcome]), [
+    ["pg.transaction", "error"], ["pg.receipt.claim", "ok"], ["pg.item.lock", "ok"], ["pg.adventurer.lock", "ok"],
+    ["pg.item.decrement", "ok"], ["pg.adventurer.debit", "ok"], ["pg.order.insert", "error"],
+  ]);
+  assert.doesNotMatch(res.headers.get("x-beholder-flow")!, /diagnostic_fixture_failure|rollback-flow-fixture/);
+  await assertStock(db, 1, 12n);
+  await assertGold(db, 1, 100n);
+  assert.equal(await db.$count(orders), 0);
+  assert.equal(await db.$count(idempotencyRecords), 0);
+});
+
+test("detailed flow distinguishes menu reads, loot replenishment, reset probe and bounded reset sequence", async (t) => {
+  const { db } = await setup(t);
+  const app = createApp(db, { demoResetEnabled: true });
+  assert.deepEqual(operations(responseFlow(await app.request("/api/v1/menu"))), ["pg.menu.list"]);
+  assert.deepEqual(operations(responseFlow(await app.request(heroPath))), ["pg.adventurers.list"]);
+  assert.deepEqual(operations(responseFlow(await app.request("/healthz"))), ["pg.health"]);
+  const check = responseFlow(await app.request("/api/v1/demo/reset"));
+  assert.equal(check.route, "reset-check");
+  assert.deepEqual(check.spans, []);
+  const lootFlow = responseFlow(await deposit(app, 1, "flow-loot-fixture", 4));
+  assert.equal(lootFlow.route, "loot");
+  assert.equal(lootFlow.result, "loot_applied");
+  assert.deepEqual(operations(lootFlow), [
+    "pg.transaction", "pg.receipt.claim", "pg.adventurer.lock", "pg.adventurer.credit", "pg.loot.insert", "pg.receipt.store",
+  ]);
+
+  const reset = responseFlow(await post(app, "/api/v1/demo/reset", {
+    idempotency_key: "flow-reset-fixture", confirm: "RESET",
+  }));
+  assert.equal(reset.route, "reset");
+  assert.equal(reset.result, "reset");
+  assert.equal(reset.truncated, false);
+  assert.deepEqual(operations(reset), [
+    "pg.transaction", "pg.receipt.lock", "pg.receipt.claim", "pg.reset.lock",
+    "pg.reset.adventurers.read", "pg.reset.items.read", "pg.reset.orders.clear", "pg.reset.loot.clear",
+    ...Array(3).fill("pg.reset.adventurers.restore"), ...Array(3).fill("pg.reset.items.restore"),
+    "pg.reset.receipts.stale", "pg.receipt.store",
+  ]);
+});
+
+test("flow envelope truncates diagnostic steps by size/count without dropping the outer operation", async () => {
+  const app = new Hono<TraceEnv>();
+  app.use("*", traceRequests());
+  app.get("/bounded-trace-test", async (c) => {
+    const observer = observeLedger(c);
+    // Deliberately pass extra operations through only the synthetic unit fixture.
+    await observer.transaction(async () => {
+      for (let i = 0; i < 40; i++) await observer.step("pg.reset.adventurers.restore", async () => {});
+    });
+    traceResult(c, "fixture-not-an-allowlisted-result");
+    return c.json({ status: "ok" });
+  });
+  const res = await app.request("/bounded-trace-test");
+  const bounded = responseFlow(res);
+  assert.equal(bounded.route, "unmatched");
+  assert.equal(bounded.result, "ok");
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.spans.length, 24);
+  assert.equal(bounded.spans[0]?.[0], "pg.transaction");
+  assert.doesNotMatch(res.headers.get("x-beholder-flow")!, /fixture/);
+});
+
+test("transaction result is an error when commit fails after every individual SQL step completes", async (t) => {
+  const { db, app } = await setup(t);
+  await db.execute(sql.raw("CREATE TABLE diagnostics_required_fixture (id integer PRIMARY KEY)"));
+  await db.execute(sql.raw("ALTER TABLE orders ADD CONSTRAINT diagnostics_deferred_failure FOREIGN KEY (item_id) REFERENCES diagnostics_required_fixture(id) DEFERRABLE INITIALLY DEFERRED"));
+  const res = await post(app, orderPath, requestOrder("commit-failure-flow-fixture", 1, 1, 1));
+  assert.equal(res.status, 500);
+  const flow = responseFlow(res);
+  assert.equal(flow.result, "internal_error");
+  assert.deepEqual(flow.spans[0]?.filter((_, i) => i === 0 || i === 3), ["pg.transaction", "error"]);
+  assert.equal(flow.spans.at(-1)?.[0], "pg.receipt.store");
+  assert.ok(flow.spans.slice(1).every((span) => span[3] === "ok"));
+  assert.equal(await db.$count(orders), 0);
+  assert.equal(await db.$count(idempotencyRecords), 0);
+  await assertStock(db, 1, 12n);
+  await assertGold(db, 1, 100n);
 });

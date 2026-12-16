@@ -1,4 +1,4 @@
-import { tracedFetch } from "./tavern-trace";
+import { tracedFetch, type TraceContext, type TraceLinks } from "./tavern-trace";
 import { describeTavernError, type TavernErrorInfo } from "./tavern-errors";
 
 type CharacterClass = "fighter" | "wizard" | "rogue";
@@ -9,14 +9,14 @@ export type Lists = { adventurers: Hero[]; menu: Item[] };
 export type OrderReceipt = { id: number; status: "paid"; adventurer_id: number; item_id: number; quantity: number; total_gp: number };
 export type LootReceipt = { id: number; adventurer_id: number; gold_earned: number; gold_pieces: number };
 type RequestPayload = Record<string, string | number>;
-export type Operation = { path: string; heroName: string; payload: RequestPayload } & (
+export type Operation = { path: string; heroName: string; payload: RequestPayload; traceLinks: TraceLinks } & (
   | { kind: "order"; itemName: string }
   | { kind: "loot" }
 );
 export type Issue = Pick<TavernErrorInfo, "title" | "message" | "help" | "field" | "action">;
-export type ActivityEntry = { id: number; recordedAt: number; heroName: string; amount: number } & (
+export type ActivityEntry = { id: number; recordedAt: number; heroName: string; amount: number; traceLinks: TraceLinks } & (
   | { kind: "order"; itemName: string; quantity: number }
-  | { kind: "loot" }
+  | { kind: "loot"; balanceAfter: number }
 );
 
 export const classes = { fighter: "Воин", wizard: "Маг", rogue: "Плут" };
@@ -45,8 +45,8 @@ export function purchaseTotal(price: number, quantity: number) {
   return quantity >= 3 ? (full * 9n + 9n) / 10n : full;
 }
 
-export async function getList<K extends keyof Lists>(path: K): Promise<Lists[K]> {
-  const response = await tracedFetch(path, '/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+export async function getList<K extends keyof Lists>(path: K, context?: TraceContext): Promise<Lists[K]> {
+  const response = await tracedFetch(path, '/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(10000) }, context);
   if (!response.ok) throw new Error('Не удалось получить данные.');
   const result = await response.json();
   if (!Array.isArray(result)) throw new Error('Неверный формат данных.');
