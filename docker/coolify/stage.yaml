@@ -41,6 +41,8 @@ services:
       start_period: 12s
       retries: 12
   web:
+    labels:
+      io.beholder.cd.smoke: "signed-candidate"
     build:
       context: .
       dockerfile: docker/web.Dockerfile
