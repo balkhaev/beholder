@@ -1,0 +1,89 @@
+# Raw Git-based Coolify Compose. Resolve builds from the repository root.
+# Uses only the existing private PostgreSQL instance; there is no DB service,
+# published port, volume ownership change, seed, or migration allowance.
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1
+    environment:
+      BEHOLDER_REQUIRE_EXISTING_DB: "1"
+      BEHOLDER_SEED_DEMO: "0"
+      BEHOLDER_PUBLIC_ORIGIN: "https://${BEHOLDER_HOST:?Set the exact protected host}"
+      BEHOLDER_DEMO_RESET: "${BEHOLDER_DEMO_RESET:-0}"
+      BEHOLDER_DATABASE_HOST: "${BEHOLDER_DATABASE_HOST:?Set the existing private PostgreSQL alias}"
+    command:
+      - sh
+      - -eu
+      - -c
+      - |
+        pw=$$(cat /run/secrets/beholder-db-password)
+        case "$$pw" in ''|*[!0-9a-f]*) echo "Invalid host-managed database credential" >&2; exit 1;; esac
+        [ "$${#pw}" -ge 32 ] && [ "$${#pw}" -le 128 ] || exit 1
+        export DATABASE_URL="postgresql://beholder:$$pw@$$BEHOLDER_DATABASE_HOST:5432/beholder"
+        unset pw
+        exec sh /usr/local/bin/start-api
+    volumes:
+      - type: bind
+        source: "${BEHOLDER_DB_PASSWORD_SOURCE:?Set a host-only read-only file}"
+        target: /run/secrets/beholder-db-password
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default:
+        aliases: [beholder-api]
+      existing-db: {}
+    labels:
+      org.opencontainers.image.revision: "${SOURCE_COMMIT:?Set the selected source commit}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/healthz',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exit(1)},()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      start_period: 12s
+      retries: 12
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [default, proxy]
+    labels:
+      org.opencontainers.image.revision: "${SOURCE_COMMIT:?Set the selected source commit}"
+      traefik.enable: "${BEHOLDER_ROUTE_ENABLED:-false}"
+      traefik.docker.network: "${BEHOLDER_PROXY_NETWORK:?Set an existing ingress network}"
+      traefik.http.routers.beholder-managed-http.rule: "Host(`${BEHOLDER_HOST:?Set the exact protected host}`)"
+      traefik.http.routers.beholder-managed-http.entrypoints: http
+      traefik.http.routers.beholder-managed-http.priority: "1"
+      traefik.http.routers.beholder-managed-http.middlewares: beholder-managed-tls
+      traefik.http.routers.beholder-managed-http.service: beholder-managed-web
+      traefik.http.middlewares.beholder-managed-tls.redirectscheme.scheme: https
+      traefik.http.middlewares.beholder-managed-tls.redirectscheme.permanent: "true"
+      traefik.http.routers.beholder-managed-https.rule: "Host(`${BEHOLDER_HOST:?Set the exact protected host}`)"
+      traefik.http.routers.beholder-managed-https.entrypoints: https
+      traefik.http.routers.beholder-managed-https.priority: "1"
+      traefik.http.routers.beholder-managed-https.middlewares: beholder-private@file
+      traefik.http.routers.beholder-managed-https.service: beholder-managed-web
+      traefik.http.routers.beholder-managed-https.tls: "true"
+      traefik.http.routers.beholder-managed-https.tls.certresolver: letsencrypt
+      traefik.http.services.beholder-managed-web.loadbalancer.server.port: "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+networks:
+  existing-db:
+    external: true
+    name: "${BEHOLDER_DB_NETWORK:?Set the existing private database network}"
+  proxy:
+    external: true
+    name: "${BEHOLDER_PROXY_NETWORK:?Set an existing ingress network}"

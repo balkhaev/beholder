@@ -417,3 +417,149 @@ test("a concurrent order, loot and reset leave exactly the operations committed 
   assert.equal(await db.$count(loot), Number(lootKept));
   assert.equal((await sendReset(app, "racing-reset")).status, 200);
 });
+
+function traceTimings(response: Response, expectedId?: string) {
+  const traceId = response.headers.get("x-trace-id");
+  assert.match(traceId ?? "", /^[0-9a-f]{32}$/);
+  assert.notEqual(traceId, "0".repeat(32));
+  if (expectedId !== undefined) assert.equal(traceId, expectedId);
+  const fields = /^app;dur=(\d+\.\d{2})(?:, pg;dur=(\d+\.\d{2}))?$/.exec(response.headers.get("server-timing") ?? "");
+  assert.ok(fields, "expected only measured Server-Timing entries");
+  const elapsed = Number(fields[1]);
+  const pg = fields[2] === undefined ? undefined : Number(fields[2]);
+  assert.ok(Number.isFinite(elapsed) && elapsed >= 0);
+  if (pg !== undefined) assert.ok(pg >= 0 && pg <= elapsed);
+  return { traceId, pg };
+}
+
+const sampleTrace = "4bf92f3577b34da6a3ce929d0e0e4736";
+const sampleParent = "00f067aa0ba902b7";
+const validTraceparent = ["00", sampleTrace, sampleParent, "01"].join("-");
+
+test("canonical trace correlation and real timings for menu, readiness and committed transactions", async (t) => {
+  const { db, app } = await setup(t);
+  const headers = { traceparent: validTraceparent };
+  const menu = await app.request("/api/v1/menu", { headers });
+  assert.equal(menu.status, 200);
+  assert.equal(menu.headers.get("cache-control"), "no-store");
+  assert.equal((await menu.json() as unknown[]).length, 3);
+  assert.notEqual(traceTimings(menu, sampleTrace).pg, undefined);
+  const readiness = await app.request("/healthz", { headers });
+  assert.equal(readiness.status, 200);
+  assert.notEqual(traceTimings(readiness, sampleTrace).pg, undefined);
+  const purchase = await app.request(orderPath, {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(requestOrder("trace-order", 1, 1, 3)),
+  });
+  assert.equal(purchase.status, 201);
+  assert.notEqual(traceTimings(purchase, sampleTrace).pg, undefined);
+  assert.equal((await purchase.json() as { total_gp: number }).total_gp, 19);
+  await assertGold(db, 1, 81n);
+  await assertStock(db, 1, 9n);
+  const rejected = await post(app, orderPath, requestOrder("trace-rejected", 1, 2, 1));
+  assert.equal(rejected.status, 403);
+  assert.notEqual(traceTimings(rejected).pg, undefined);
+  await assertError(rejected, 403, "cannot_read_magic");
+});
+
+test("invalid or absent traceparents get fresh IDs; requests not reaching PostgreSQL omit pg", async (t) => {
+  const { app } = await setup(t);
+  const malformed = [
+    undefined,
+    ["00", "0".repeat(32), sampleParent, "01"].join("-"),
+    ["00", sampleTrace, "0".repeat(16), "01"].join("-"),
+    ["00", sampleTrace.toUpperCase(), sampleParent, "01"].join("-"),
+    ["ff", sampleTrace, sampleParent, "01"].join("-"),
+    validTraceparent + "-extra",
+    validTraceparent + ", " + validTraceparent,
+  ];
+  const generated = new Set();
+  for (const traceparent of malformed) {
+    const response = await app.request("/api/v1/demo/reset", {
+      headers: traceparent ? { traceparent } : {},
+    });
+    assert.equal(response.status, 200);
+    const { traceId, pg } = traceTimings(response);
+    assert.notEqual(traceId, sampleTrace);
+    assert.equal(pg, undefined);
+    generated.add(traceId);
+  }
+  assert.equal(generated.size, malformed.length);
+  const noJson = await app.request(orderPath, { method: "POST", headers: { traceparent: validTraceparent } });
+  assert.equal(traceTimings(noJson, sampleTrace).pg, undefined);
+  await assertError(noJson, 415, "unsupported_media_type");
+  const otherOrigin = await app.request(orderPath, {
+    method: "POST", headers: { traceparent: validTraceparent, Origin: "https://example.test", "Content-Type": "application/json" },
+    body: JSON.stringify(requestOrder("unused-trace-key")),
+  });
+  assert.equal(traceTimings(otherOrigin, sampleTrace).pg, undefined);
+  await assertError(otherOrigin, 403, "forbidden_origin");
+  const notFound = await app.request("/not-a-route");
+  assert.equal(notFound.status, 404);
+  assert.equal(traceTimings(notFound).pg, undefined);
+});
+
+test("failed SQL observations still produce pg timings on health and handled app errors", async (t) => {
+  const { app } = await setup(t, false);
+  const headers = { traceparent: validTraceparent };
+  const readiness = await app.request("/healthz", { headers });
+  assert.equal(readiness.status, 503);
+  assert.notEqual(traceTimings(readiness, sampleTrace).pg, undefined);
+  assert.deepEqual(await readiness.json(), { status: "unavailable" });
+  const menu = await app.request("/api/v1/menu", { headers });
+  assert.equal(menu.status, 500);
+  assert.notEqual(traceTimings(menu, sampleTrace).pg, undefined);
+  await assertError(menu, 500, "internal_error");
+});
+
+test("trace logs are opt-in, bounded, and contain no request fields outside the allowlist", async (t) => {
+  const { db, app } = await setup(t);
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: string) => lines.push(line));
+  await app.request("/api/v1/demo/reset");
+  assert.equal(lines.length, 0);
+  const diagnosticApp = createApp(db, { traceLogEnabled: true });
+  const response = await diagnosticApp.request(heroPath + "/1/loot?query_marker=not_logged", {
+    method: "POST",
+    headers: {
+      traceparent: validTraceparent, "Content-Type": "application/json",
+      Authorization: "Test marker_not_logged", Cookie: "q=marker_not_logged",
+    },
+    body: JSON.stringify({ idempotency_key: "body-marker-not-logged", gold_earned: 10 }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(Object.keys(JSON.parse(lines[0]!)).sort(), [
+    "app_ms", "event", "method", "pg_ms", "route", "status", "trace_id",
+  ]);
+  assert.equal(JSON.parse(lines[0]!).trace_id, sampleTrace);
+  assert.equal(JSON.parse(lines[0]!).route, "loot");
+  assert.equal(JSON.parse(lines[0]!).status, 200);
+  assert.doesNotMatch(lines[0]!, /marker|\/api\/|authorization|cookie|gold_earned/i);
+  for (let i = 0; i < 80; i++) await diagnosticApp.request("/api/v1/demo/reset");
+  assert.equal(lines.length, 60);
+  assert.equal(JSON.parse(lines[1]!).route, "demo_reset");
+  assert.equal("pg_ms" in JSON.parse(lines[1]!), false);
+});
+
+test("PostgreSQL timing reflects an actual wait for a table lock", async (t) => {
+  const { db, app } = await setup(t);
+  const control = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const lock = db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE items IN ACCESS EXCLUSIVE MODE`);
+    ready.resolve();
+    await control.promise;
+  });
+  const held = await Promise.race([ready.promise.then(() => "ready"), lock.then(() => "finished")]);
+  assert.equal(held, "ready");
+  try {
+    const response = app.request("/api/v1/menu");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    control.resolve();
+    const observed = traceTimings(await response);
+    assert.ok(observed.pg !== undefined && observed.pg >= 25, "pg should include the observed query wait");
+  } finally {
+    control.resolve();
+    await lock;
+  }
+});

@@ -1,3 +1,4 @@
+import { tracedFetch } from "./tavern-trace";
 import { describeTavernError, type TavernErrorInfo } from "./tavern-errors";
 
 type CharacterClass = "fighter" | "wizard" | "rogue";
@@ -45,7 +46,7 @@ export function purchaseTotal(price: number, quantity: number) {
 }
 
 export async function getList<K extends keyof Lists>(path: K): Promise<Lists[K]> {
-  const response = await fetch('/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+  const response = await tracedFetch(path, '/api/v1/' + path, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error('Не удалось получить данные.');
   const result = await response.json();
   if (!Array.isArray(result)) throw new Error('Неверный формат данных.');

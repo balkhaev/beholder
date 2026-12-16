@@ -31,6 +31,7 @@ services:
       BEHOLDER_REQUIRE_EXISTING_DB: ${BEHOLDER_REQUIRE_EXISTING_DB:-0}
       BEHOLDER_SEED_DEMO: ${BEHOLDER_SEED_DEMO:-1}
       BEHOLDER_DEMO_RESET: ${BEHOLDER_DEMO_RESET:-1}
+      BEHOLDER_TRACE_LOG: ${BEHOLDER_TRACE_LOG:-0}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/healthz', { signal: AbortSignal.timeout(3000) }).then(r => { if (!r.ok) process.exit(1) }, () => process.exit(1))"]
       interval: 5s

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { tracedFetch } from "./tavern-trace";
 import { idempotencyKey } from "./tavern-model";
 
 const path = "/api/v1/demo/reset";
@@ -14,8 +15,8 @@ export function useDemoReset(onConfirmed: (key: string) => Promise<void>) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 10000);
-    void fetch(path, { cache: "no-store", signal: controller.signal }).then(async response => {
+    const timeout = window.setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), 10000);
+    void tracedFetch("reset-check", path, { cache: "no-store", signal: controller.signal }).then(async response => {
       if (!response.ok) return;
       const result = await response.json();
       if (!controller.signal.aborted) setEnabled(result.enabled === true);
@@ -29,7 +30,7 @@ export function useDemoReset(onConfirmed: (key: string) => Promise<void>) {
     setRunning(true);
     setNotice(null);
     try {
-      const response = await fetch(path, {
+      const response = await tracedFetch("reset", path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

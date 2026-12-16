@@ -11,6 +11,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
 const app = createApp(db, {
   publicOrigin: publicOriginEnv(),
   demoResetEnabled: process.env.BEHOLDER_DEMO_RESET === "1",
+  traceLogEnabled: process.env.BEHOLDER_TRACE_LOG === "1",
 });
 const server = serve({
   fetch: app.fetch,

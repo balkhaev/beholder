@@ -11,6 +11,8 @@ import { Inventory } from "./components/tavern/inventory";
 import { LootForm } from "./components/tavern/loot-form";
 import { PurchaseForm } from "./components/tavern/purchase-form";
 import { TavernHeader } from "./components/tavern/tavern-header";
+import { TracePanel } from "./components/tavern/trace-panel";
+import { tracedFetch } from "./tavern-trace";
 
 import { ActivityLog } from "./components/tavern/activity-log";
 import { SuccessToast, type Toast } from "./components/tavern/success-toast";
@@ -130,7 +132,7 @@ export function App() {
     setMessage(null);
     setLoadError(null);
     try {
-      const response = await fetch(operation.path, {
+      const response = await tracedFetch(operation.kind, operation.path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(operation.payload),
@@ -265,7 +267,7 @@ export function App() {
 
   return (
     <div className="page">
-      <TavernHeader />
+      <TavernHeader actions={<TracePanel />} />
       <main className="counter">
         {loadError && <GlobalNotice info={loadError} onRefresh={!locked ? load : undefined} />}
         <HeroPicker hero={hero} heroes={heroes} heroId={heroId} loading={loading} locked={locked} onChange={changeHero} />

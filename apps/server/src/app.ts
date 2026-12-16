@@ -9,6 +9,7 @@ import { registerDocs } from "./docs";
 import { demoResetInput, id, lootInput, orderInput } from "./inputs";
 import { asSafeNumber, depositLoot, idempotent, purchase, resetDemo } from "./ledger";
 import { openapi } from "./openapi";
+import { measurePg, traceRequests, type TraceEnv } from "./tracing";
 
 const requestLimit = 8 * 1024;
 const invalid = { error: "invalid_request", message: "Expected valid JSON and the documented fields." };
@@ -48,10 +49,11 @@ function isJsonMediaType(value?: string): boolean {
     || (mediaType !== undefined && /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(mediaType));
 }
 
-type AppOptions = { publicOrigin?: string; demoResetEnabled?: boolean };
+type AppOptions = { publicOrigin?: string; demoResetEnabled?: boolean; traceLogEnabled?: boolean };
 
-export function createApp(db: Database, { publicOrigin, demoResetEnabled = false }: AppOptions = {}) {
-  const app = new Hono();
+export function createApp(db: Database, { publicOrigin, demoResetEnabled = false, traceLogEnabled = false }: AppOptions = {}) {
+  const app = new Hono<TraceEnv>();
+  app.use("*", traceRequests(traceLogEnabled));
   const protectMutation = createMiddleware(async (c, next) => {
     // When set, the public origin is deployment configuration rather than
     // request data. Local Compose/Vite preserve Host and serve plain HTTP.
@@ -72,8 +74,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
       c.header("Retry-After", "1");
       return c.json(databaseUnavailable, 503);
     }
-    // A DB driver error message can include a statement or parameter (a key).
-    console.error("Beholder request failed:", cause.name);
+    // The opt-in request logger records the outcome without inspecting the error.
     return c.json({ error: "internal_error", message: "The ledger operation could not be completed." }, 500);
   });
   app.use("/api/v1/*", async (c, next) => {
@@ -89,13 +90,13 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
     c.header("Cache-Control", "no-store");
     try {
       // Check the required columns/permissions without reading ledger rows.
-      await db.execute(sql`
+      await measurePg(c, () => db.execute(sql`
         SELECT (SELECT ROW(id, name, character_class, gold_pieces) FROM adventurers LIMIT 0),
                (SELECT ROW(id, name, category, price_gp, stock) FROM items LIMIT 0),
                (SELECT ROW(id, adventurer_id, item_id, quantity, total_gp, status, created_at) FROM orders LIMIT 0),
                (SELECT ROW(id, adventurer_id, gold_earned, created_at) FROM loot LIMIT 0),
                (SELECT ROW(key, fingerprint, status_code, response_body, created_at) FROM idempotency_records LIMIT 0)
-      `);
+      `));
       return c.json({ status: "ok" });
     } catch {
       return c.json({ status: "unavailable" }, 503);
@@ -103,7 +104,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
   });
 
   app.get("/api/v1/menu", async (c) => {
-    const rows = await db.select().from(items).where(gt(items.stock, 0n)).orderBy(asc(items.id));
+    const rows = await measurePg(c, () => db.select().from(items).where(gt(items.stock, 0n)).orderBy(asc(items.id)));
     return c.json(rows.map((item) => ({
       id: item.id, name: item.name, category: item.category,
       price_gp: asSafeNumber(item.priceGp), stock: asSafeNumber(item.stock),
@@ -111,7 +112,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
   });
 
   app.get("/api/v1/adventurers", async (c) => {
-    const rows = await db.select().from(adventurers).orderBy(asc(adventurers.id));
+    const rows = await measurePg(c, () => db.select().from(adventurers).orderBy(asc(adventurers.id)));
     return c.json(rows.map((hero) => ({
       id: hero.id, name: hero.name, character_class: hero.characterClass, gold_pieces: asSafeNumber(hero.goldPieces),
     })));
@@ -120,7 +121,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
   app.post("/api/v1/orders", protectMutation, async (c) => {
     const input = await readJson(c.req, orderInput);
     if (!input) return c.json(invalid, 422);
-    const result = await idempotent(db, "POST /api/v1/orders", input, (tx) => purchase(tx, input));
+    const result = await measurePg(c, () => idempotent(db, "POST /api/v1/orders", input, (tx) => purchase(tx, input)));
     return c.json(result.body, result.status);
   });
 
@@ -129,9 +130,9 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
     const hero = id.safeParse(/^\d+$/.test(param) ? Number(param) : NaN);
     const input = await readJson(c.req, lootInput);
     if (!hero.success || !input) return c.json(invalid, 422);
-    const result = await idempotent(
+    const result = await measurePg(c, () => idempotent(
       db, `POST /api/v1/adventurers/${hero.data}/loot`, input, (tx) => depositLoot(tx, hero.data, input),
-    );
+    ));
     return c.json(result.body, result.status);
   });
 
@@ -143,7 +144,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
     }
     const input = await readJson(c.req, demoResetInput);
     if (!input) return c.json(invalid, 422);
-    const result = await idempotent(db, "POST /api/v1/demo/reset", input, (tx) => resetDemo(tx, input), true);
+    const result = await measurePg(c, () => idempotent(db, "POST /api/v1/demo/reset", input, (tx) => resetDemo(tx, input), true));
     return c.json(result.body, result.status);
   });
 

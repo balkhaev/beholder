@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { Hono } from "hono";
+import type { Env, Hono } from "hono";
 
 // This dependency is exact-pinned in package.json / package-lock.json. Keep
 // its version in the URL so the two matching files can be cached together.
@@ -44,7 +44,7 @@ const docsPolicy = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-export function registerDocs(app: Hono): void {
+export function registerDocs<E extends Env>(app: Hono<E>): void {
   // Literal routes only: no user path can be turned into a filesystem read.
   for (const [filename, mime] of [["swagger-ui.css", cssType], ["swagger-ui-bundle.js", jsType]] as const) {
     let source: Promise<string> | undefined;
