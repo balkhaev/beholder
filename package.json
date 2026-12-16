@@ -1,0 +1,33 @@
+{
+  "name": "beholder",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "node --run dev:server",
+    "build": "npm run build --workspaces --if-present",
+    "check-types": "npm run check-types --workspaces --if-present",
+    "dev:web": "npm run dev --workspace web --",
+    "dev:server": "npm run dev --workspace server --",
+    "db:studio": "npm run db:studio --workspace @beholder/db --",
+    "db:generate": "npm run db:generate --workspace @beholder/db --",
+    "db:migrate": "npm run db:migrate --workspace @beholder/db --",
+    "db:seed": "npm run db:seed --workspace @beholder/db --",
+    "test": "npm run test --workspace server --"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@beholder/config": "*",
+    "@types/node": "^26.6.12",
+    "typescript": "^6.0.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "allowScripts": {
+    "esbuild": true
+  }
+}
