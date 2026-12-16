@@ -40,8 +40,8 @@
 }
 .innkeeper-poster { object-fit: contain; }
 .innkeeper-canvas { opacity: 0; }
-.innkeeper-portrait[data-presentation="live"] .innkeeper-poster { opacity: .30; filter: saturate(.72); }
-.innkeeper-portrait[data-presentation="live"][data-flight="parked"] .innkeeper-poster { opacity: 0; }
+/* A raster belongs to loading/fallback only, never behind a verified 3D flight. */
+.innkeeper-portrait[data-presentation="live"] .innkeeper-poster { opacity: 0; }
 .innkeeper-flight {
   position: fixed;
   inset: 0 auto auto 0;

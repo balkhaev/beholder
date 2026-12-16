@@ -1,20 +1,27 @@
 import {
   ACESFilmicToneMapping, DirectionalLight, Euler, HemisphereLight, Material, MathUtils, Mesh,
-  Object3D, OrthographicCamera, Quaternion, Scene, Texture, WebGLRenderer,
+  Object3D, PerspectiveCamera, Quaternion, Scene, Texture, WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { FlightMotion } from "./innkeeper-flight";
 
 export type InnkeeperMotion = "selected" | "paid" | "loot" | "error" | "click";
 export type InnkeeperRenderer = {
   aim(x: number, y: number): void;
+  drive: FlightMotion;
   react(kind: InnkeeperMotion, at: number): void;
   setVisible(visible: boolean): void;
   dispose(): void;
 };
 const modelUrl = "/beholder/mascot.glb";
-// Same camera as the offline transparent fallback from the rigged mesh.
+// Match the fallback framing at rest, but use a close perspective for actual
+// near/far foreshortening when the rig rolls and presents a different side.
 const cameraTarget = [0.018549, 0.167209, 0.006891] as const;
-const frameSize = 0.29542;
+const frameSize = 0.307;
+const cameraDistance = 0.83;
+const cameraYaw = Math.atan(0.32);
+const radToDeg = 180 / Math.PI;
+const { clamp, damp } = MathUtils;
 
 function releaseModel(model: Object3D) {
   const materials = new Set<Material>();
@@ -68,21 +75,23 @@ export async function makeInnkeeper({
     signal.throwIfAborted();
     const body = rig(model, "MascotPivot");
     const gaze = rig(model, "GazePivot_Main");
-    const stalks = ["Left", "Top", "Right"].map(side => rig(model, "StalkPivot_" + side));
+    const stalks = ["Left", "Top", "Right"].map(side => ({
+      ...rig(model, "StalkPivot_" + side), pitch: 0, yaw: 0, roll: 0,
+    }));
     const plinth = model.getObjectByName("PlinthPivot");
     if (plinth) plinth.visible = false;
     renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true, powerPreference: "low-power" });
 
     const scene = new Scene();
-    const camera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 5);
-    const distance = 0.86 / Math.hypot(0.32, 0.13, 1);
+    const camera = new PerspectiveCamera(21, 1, 0.01, 5);
+    const distance = cameraDistance / Math.hypot(0.32, 0.13, 1);
     camera.position.set(cameraTarget[0] + 0.32 * distance, cameraTarget[1] + 0.13 * distance, cameraTarget[2] + distance);
     camera.lookAt(...cameraTarget);
-    scene.add(model, new HemisphereLight("#fff1d2", "#66574a", 1.85));
-    const key = new DirectionalLight("#ffe4bd", 3);
-    key.position.set(1, 2, 1.5);
-    const rim = new DirectionalLight("#fed39c", 1.25);
-    rim.position.set(-1.5, 0.8, -0.3);
+    scene.add(model, new HemisphereLight("#e9d8bd", "#483d49", 1.02));
+    const key = new DirectionalLight("#ffe2b6", 3.25);
+    key.position.set(-1.15, 1.7, 1.45);
+    const rim = new DirectionalLight("#b9d1ff", 2.05);
+    rim.position.set(1.65, 0.65, -1.3);
     scene.add(key, rim);
     renderer.setClearColor(0x000000, 0);
     renderer.toneMapping = ACESFilmicToneMapping;
@@ -105,6 +114,17 @@ export async function makeInnkeeper({
     let aimY = 0;
     let x = 0;
     let y = 0;
+    let flightYaw = 0;
+    let flightPitch = 0;
+    let flightRoll = 0;
+    let desiredYaw = 0;
+    let desiredPitch = 0;
+    let desiredRoll = 0;
+    let heading = 0;
+    let sidePush = 0;
+    let verticalPush = 0;
+    let gazeYaw = 0;
+    let gazePitch = 0;
     let reaction: { kind: InnkeeperMotion; at: number } | null = null;
     const reduceFrame = () => {
       if (frame) cancelAnimationFrame(frame);
@@ -123,10 +143,8 @@ export async function makeInnkeeper({
       if (!sized || !renderer) return;
       const aspect = width / height;
       const halfHeight = frameSize / (2 * Math.min(aspect, 1));
-      camera.left = -halfHeight * aspect;
-      camera.right = halfHeight * aspect;
-      camera.top = halfHeight;
-      camera.bottom = -halfHeight;
+      camera.aspect = aspect;
+      camera.fov = 2 * radToDeg * Math.atan(halfHeight / cameraDistance);
       camera.updateProjectionMatrix();
       renderer.setDrawingBufferSize(width, height, Math.min(window.devicePixelRatio || 1, 1.4));
       wake();
@@ -137,8 +155,13 @@ export async function makeInnkeeper({
       if (!visible || disposed || !renderer) return;
       const step = last ? Math.min((now - last) / 1000, 0.05) : 1 / 60;
       last = now;
-      x = MathUtils.damp(x, aimX, 10, step);
-      y = MathUtils.damp(y, aimY, 10, step);
+      x = damp(x, aimX, 11, step);
+      y = damp(y, aimY, 11, step);
+      const lastYaw = flightYaw;
+      flightYaw = damp(flightYaw, desiredYaw, 13, step);
+      flightPitch = damp(flightPitch, desiredPitch, 11, step);
+      flightRoll = damp(flightRoll, desiredRoll, 10, step);
+      const turning = clamp((flightYaw - lastYaw) / Math.max(step, 0.001), -5, 5);
       const kind = reaction?.kind;
       const t = reaction ? Math.max(0, (now - reaction.at) / (kind === "click" ? 420 : 790)) : 1;
       const lift = t < 1 ? Math.sin(Math.PI * t) : 0;
@@ -147,10 +170,31 @@ export async function makeInnkeeper({
       const tilt = kind === "error" ? Math.sin(t * Math.PI * 3) * 0.052 * lift : kind === "loot" ? 0.066 * lift : 0;
       const height = kind === "loot" ? 0.008 : kind === "paid" ? 0.004 : kind === "click" ? 0.010 : 0;
       body.node.position.y = body.y + height * lift;
-      turn(body, -y * 0.023 + nod, x * 0.057, tilt);
+      turn(body, flightPitch - y * 0.036 + nod, flightYaw + x * 0.057, flightRoll + tilt);
+      // The central eye leads the heading; the three stalks each trail at a
+      // different rate instead of sticking to the body's rotation like decals.
+      const lookYaw = x * 0.18 - flightYaw * 0.29;
+      const lookPitch = -y * 0.12 - flightPitch * 0.24;
+      gazeYaw = damp(gazeYaw, lookYaw, 18, step);
+      gazePitch = damp(gazePitch, lookPitch, 16, step);
       gaze.node.scale.y = gaze.scaleY * (1 - 0.56 * blink);
-      turn(gaze, -y * 0.065, x * 0.10);
-      stalks.forEach((stalk, index) => turn(stalk, -y * 0.022 - 0.026 * lift, x * (0.028 + 0.009 * index), tilt * (index - 1) * 0.48));
+      turn(gaze, gazePitch, gazeYaw);
+      let settling = Math.abs(x - aimX) + Math.abs(y - aimY) + Math.abs(flightYaw - desiredYaw)
+        + Math.abs(flightPitch - desiredPitch) + Math.abs(flightRoll - desiredRoll)
+        + Math.abs(gazeYaw - lookYaw) + Math.abs(gazePitch - lookPitch);
+      for (let i = 0; i < stalks.length; i++) {
+        const stalk = stalks[i]!;
+        const side = i - 1;
+        const pitch = -y * 0.047 - verticalPush * (0.18 + i * 0.047) - flightPitch * 0.29;
+        const yaw = x * (0.06 + 0.02 * i) - turning * (0.042 + 0.012 * i) - sidePush * (0.09 + 0.029 * i);
+        const roll = -flightRoll * (0.34 + 0.10 * Math.abs(side)) + sidePush * (0.07 + 0.04 * side);
+        const drag = i === 1 ? 8 : i === 0 ? 11 : 9.5;
+        stalk.pitch = damp(stalk.pitch, pitch, drag, step);
+        stalk.yaw = damp(stalk.yaw, yaw, drag, step);
+        stalk.roll = damp(stalk.roll, roll, drag, step);
+        turn(stalk, stalk.pitch - 0.035 * lift, stalk.yaw, stalk.roll + tilt * side * 0.48);
+        settling += Math.abs(stalk.pitch - pitch) + Math.abs(stalk.yaw - yaw) + Math.abs(stalk.roll - roll);
+      }
       try {
         renderer.render(scene, camera);
       } catch {
@@ -161,7 +205,7 @@ export async function makeInnkeeper({
         displayed = true;
         onReady();
       }
-      if (Math.abs(x - aimX) + Math.abs(y - aimY) >= 0.004 || t < 1) wake();
+      if (settling >= 0.004 || t < 1) wake();
       else last = 0;
     }
 
@@ -189,8 +233,30 @@ export async function makeInnkeeper({
     resize();
     return {
       aim(nextX, nextY) {
-        aimX = MathUtils.clamp(nextX, -1, 1);
-        aimY = MathUtils.clamp(nextY, -1, 1);
+        aimX = clamp(nextX, -1, 1);
+        aimY = clamp(nextY, -1, 1);
+        wake();
+      },
+      drive(vx, vy, ax, ay, airborne) {
+        if (!airborne) {
+          heading = desiredYaw = desiredPitch = desiredRoll = sidePush = verticalPush = 0;
+        } else {
+          const speed = Math.hypot(vx, vy);
+          // Do not let the final correction by a few pixels steal the pose
+          // from a deliberate sweep. Turning is driven by substantial travel.
+          if (speed > 125) heading = vx / speed;
+          const velocityX = Math.tanh(vx / 860);
+          const velocityY = Math.tanh(vy / 730);
+          sidePush = Math.tanh(ax / 5700);
+          verticalPush = Math.tanh(ay / 5100);
+          const corner = clamp((vx * ay - vy * ax) / (Math.max(speed, 140) * 7300), -1, 1);
+          const braking = clamp(-(vx * ax + vy * ay) / (Math.max(speed, 450) * 6500), 0, 1);
+          // Hold a three-quarter pose briefly after slowing, then level out
+          // only on return to the sign. Normal lateral flight is ~30–45°.
+          desiredYaw = cameraYaw + heading * (0.50 + 0.25 * Math.min(speed / 880, 1)) + sidePush * 0.11;
+          desiredPitch = clamp(velocityY * 0.24 + verticalPush * 0.15 - braking * 0.19, -0.43, 0.43);
+          desiredRoll = clamp(-velocityX * 0.21 - corner * 0.25 - sidePush * 0.10, -0.41, 0.41);
+        }
         wake();
       },
       react(kind, at) {
@@ -202,8 +268,7 @@ export async function makeInnkeeper({
         visible = next;
         if (visible) wake();
         else {
-          aimX = 0;
-          aimY = 0;
+          aimX = aimY = heading = desiredYaw = desiredPitch = desiredRoll = sidePush = verticalPush = 0;
           reduceFrame();
         }
       },

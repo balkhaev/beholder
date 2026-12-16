@@ -1,4 +1,5 @@
 export type FlightPhase = "parked" | "tracking" | "returning";
+export type FlightMotion = (vx: number, vy: number, ax: number, ay: number, airborne: boolean) => void;
 type Area = { left: number; top: number; right: number; bottom: number };
 type Position = { x: number; y: number; scale: number };
 type Pointer = { x: number; y: number; control?: Area };
@@ -6,6 +7,7 @@ type Size = { width: number; height: number };
 
 const edge = 9;
 const restAfter = 1600;
+const spring = 16.5;
 const protectedInput = '[type="password"], [autocomplete*="cc-" i], [autocomplete~="current-password" i], ' +
   '[autocomplete~="new-password" i], [autocomplete~="one-time-code" i], input[name*="card" i], input[name="cvv" i], input[name="cvc" i]';
 const interaction = "button, input, select, textarea, a[href], summary, [role='button'], [contenteditable='true']";
@@ -88,7 +90,7 @@ function destination(pointer: Pointer, size: Size, area: Area, previous?: Positi
   return best;
 }
 
-export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (phase: FlightPhase) => void) {
+export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (phase: FlightPhase) => void, motion: FlightMotion) {
   let phase: FlightPhase = "parked";
   let box = anchor.getBoundingClientRect();
   let area = allowedArea();
@@ -98,6 +100,15 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
   let frame = 0;
   let last = 0;
   let timeout = 0;
+  let vx = 0;
+  let vy = 0;
+  let previousVx = 0;
+  let previousVy = 0;
+
+  function still() {
+    vx = vy = previousVx = previousVy = 0;
+    motion(0, 0, 0, 0, phase !== "parked");
+  }
 
   function setPhase(next: FlightPhase) {
     if (next === phase) return;
@@ -117,19 +128,41 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
   }
   function step(now: number) {
     frame = 0;
-    const factor = 1 - Math.exp(-14.5 * (last ? Math.min((now - last) / 1000, 0.12) : 1 / 60));
+    const dt = last ? Math.max(0.001, Math.min((now - last) / 1000, 0.06)) : 1 / 60;
     last = now;
+    // Closed-form critically damped tracking: changing the pointer target does
+    // not instantaneously change velocity. The creature accelerates and brakes.
+    const falloff = Math.exp(-spring * dt);
+    const dx = current.x - target.x;
+    const dy = current.y - target.y;
+    const impulseX = (vx + spring * dx) * dt;
+    const impulseY = (vy + spring * dy) * dt;
+    vx = (vx - spring * impulseX) * falloff;
+    vy = (vy - spring * impulseY) * falloff;
     const next = {
-      x: current.x + (target.x - current.x) * factor,
-      y: current.y + (target.y - current.y) * factor,
-      scale: current.scale + (target.scale - current.scale) * factor,
+      x: target.x + (dx + impulseX) * falloff,
+      y: target.y + (dy + impulseY) * falloff,
+      scale: target.scale + (current.scale - target.scale) * Math.exp(-15 * dt),
     };
+    const previous = current;
     current = phase === "tracking" ? confine(next, box, area) : next;
-    if (Math.abs(current.x - target.x) + Math.abs(current.y - target.y) + Math.abs(current.scale - target.scale) * 30 < 0.62) {
+    if (current.x !== next.x) vx = 0;
+    if (current.y !== next.y) vy = 0;
+    if (Math.abs(current.x - target.x) + Math.abs(current.y - target.y) + Math.abs(current.scale - target.scale) * 30 < 0.62
+        && Math.abs(vx) + Math.abs(vy) < 14) {
       current = target;
       if (phase === "returning") setPhase("parked");
+      still();
       last = 0;
     } else {
+      // Measure the motion of the *visible centre* after viewport clamping,
+      // including scale changes. Pointer direction alone would turn a stopped
+      // creature, or turn it the wrong way when it is avoiding a control.
+      const observedX = (current.x - previous.x + box.width * (current.scale - previous.scale) / 2) / dt;
+      const observedY = (current.y - previous.y + box.height * (current.scale - previous.scale) / 2) / dt;
+      motion(observedX, observedY, (observedX - previousVx) / dt, (observedY - previousVy) / dt, true);
+      previousVx = observedX;
+      previousVy = observedY;
       wake();
     }
     show(current);
@@ -160,6 +193,7 @@ export function makeFlight(anchor: HTMLElement, capsule: HTMLElement, changed: (
       current = target;
       show(current);
       setPhase("parked");
+      still();
     } else {
       setPhase("returning");
       wake();

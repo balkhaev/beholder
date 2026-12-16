@@ -81,7 +81,7 @@ export function InnkeeperPortrait({ cue }: { cue: InnkeeperCue | null }) {
       setPhase(next);
       if (next === "parked") engine.current?.aim(0, 0);
       visibility();
-    });
+    }, (vx, vy, ax, ay, airborne) => engine.current?.drive(vx, vy, ax, ay, airborne));
 
     function follow(event: MouseEvent) {
       const gaze = flight.follow(mousePoint(event));
