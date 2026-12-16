@@ -26,5 +26,11 @@ export const lootInput = z.strictObject({
   gold_earned: quantity,
 });
 
+export const demoResetInput = z.strictObject({
+  idempotency_key: idempotencyKey,
+  confirm: z.literal("RESET"),
+});
+
+export type DemoResetInput = z.infer<typeof demoResetInput>;
 export type OrderInput = z.infer<typeof orderInput>;
 export type LootInput = z.infer<typeof lootInput>;

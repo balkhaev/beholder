@@ -125,7 +125,9 @@ test("validation and payload limits do not claim idempotency keys", async (t) =>
   }
   await assertError(await post(app, orderPath, requestOrder(" ", 1, 1)), 422, "invalid_request");
   await assertError(await post(app, orderPath, requestOrder("a".repeat(256), 1, 1)), 422, "invalid_request");
-  const invalid = await app.request(orderPath, { method: "POST", body: "{" });
+  const invalid = await app.request(orderPath, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{",
+  });
   await assertError(invalid, 422, "invalid_request");
   const oversized = await app.request(orderPath, { method: "POST", body: " ".repeat(8193) });
   await assertError(oversized, 413, "request_too_large");
@@ -223,4 +225,195 @@ test("unexpected failure after economic changes rolls back both ledger and key",
   await assertGold(db, 1, 100n);
   await assertStock(db, 1, 12n);
   assert.equal((await post(app, orderPath, input)).status, 201);
+});
+
+
+test("mutations require JSON and reject a different browser origin without writing", async (t) => {
+  const { db } = await setup(t);
+  const app = createApp(db, { publicOrigin: "https://tavern.example.test" });
+
+  const unsupported = await app.request("http://proxy.test/api/v1/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "quantity=1",
+  });
+  await assertError(unsupported, 415, "unsupported_media_type");
+
+  const otherOrigin = await app.request("http://proxy.test/api/v1/adventurers/1/loot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "https://other.example.test" },
+    body: JSON.stringify({ idempotency_key: "checked-origin", gold_earned: 10 }),
+  });
+  await assertError(otherOrigin, 403, "forbidden_origin");
+  assert.equal(await db.$count(idempotencyRecords), 0);
+  await assertGold(db, 1, 100n);
+
+  const sameOrigin = await app.request("http://proxy.test/api/v1/adventurers/1/loot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8", Origin: "https://tavern.example.test" },
+    body: JSON.stringify({ idempotency_key: "checked-origin", gold_earned: 10 }),
+  });
+  assert.equal(sameOrigin.status, 200);
+  await assertGold(db, 1, 110n);
+});
+
+test("local same-origin requests and API tools without an Origin still work", async (t) => {
+  const { db, app } = await setup(t);
+  const local = await app.request("http://tavern.test:8080/api/v1/orders", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/vnd.tavern+json", Origin: "http://tavern.test:8080",
+      "Sec-Fetch-Site": "same-origin",
+    },
+    body: JSON.stringify(requestOrder("local")),
+  });
+  assert.equal(local.status, 201);
+  assert.equal((await deposit(app, 1, "cli", 2)).status, 200);
+  assert.equal(await db.$count(idempotencyRecords), 2);
+});
+
+test("readiness rejects schema drift that removes a required column", async (t) => {
+  const { db, app } = await setup(t);
+  assert.equal((await app.request("/healthz")).status, 200);
+  await db.execute(sql`ALTER TABLE items RENAME COLUMN stock TO previous_stock`);
+  assert.equal((await app.request("/healthz")).status, 503);
+});
+
+
+test("Swagger docs and their allowed script/style assets are same-origin", async (t) => {
+  const { app } = await setup(t);
+  const docs = await app.request("/docs");
+  assert.equal(docs.status, 200);
+  assert.match(docs.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  const html = await docs.text();
+  const links = Array.from(html.matchAll(/(?:src|href)="([^"]+)"/g), (match) => match[1]!);
+  assert.equal(links.length, 3);
+
+  for (const path of links) {
+    assert.match(path, /^\/docs\//);
+    const asset = await app.request(path);
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get("content-type") ?? "", path.endsWith(".css") ? /^text\/css/ : /^application\/javascript/);
+    const source = await asset.text();
+    assert.ok(source.length > 100);
+    if (path === "/docs/init.js") {
+      assert.match(source, /url: "\/openapi\.json"/);
+      assert.match(source, /validatorUrl: null/);
+    }
+  }
+
+  const other = await app.request("/docs/assets/swagger-ui-5.36.0/package.json");
+  assert.equal(other.status, 404);
+});
+
+const demoResetPath = "/api/v1/demo/reset";
+
+function sendReset(app: TestApp, key: string) {
+  return post(app, demoResetPath, { idempotency_key: key, confirm: "RESET" });
+}
+
+test("reset is disabled by default and requires confirmation, JSON and same origin when enabled", async (t) => {
+  const { db, app } = await setup(t);
+  const closed = await app.request(demoResetPath);
+  assert.deepEqual(await closed.json(), { enabled: false });
+  await assertError(await sendReset(app, "disabled"), 404, "demo_reset_disabled");
+
+  const demo = createApp(db, { publicOrigin: "https://tavern.test", demoResetEnabled: true });
+  assert.deepEqual(await (await demo.request(demoResetPath)).json(), { enabled: true });
+  await assertError(await post(demo, demoResetPath, { idempotency_key: "no-confirm" }), 422, "invalid_request");
+  await assertError(await demo.request(demoResetPath, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "confirm=RESET",
+  }), 415, "unsupported_media_type");
+  await assertError(await demo.request(demoResetPath, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: "https://other.test" },
+    body: JSON.stringify({ idempotency_key: "other", confirm: "RESET" }),
+  }), 403, "forbidden_origin");
+  assert.equal(await db.$count(idempotencyRecords), 0);
+});
+
+test("reset restores exact seed balances and stock, clears both ledgers and prevents old writes from replaying", async (t) => {
+  const { db } = await setup(t);
+  const app = createApp(db, { demoResetEnabled: true });
+  const buy = requestOrder("old-order", 1, 1, 3);
+  const purchase = await post(app, orderPath, buy);
+  assert.equal(purchase.status, 201);
+  const originalId = (await purchase.json() as { id: number }).id;
+  assert.equal((await deposit(app, 1, "old-loot", 5)).status, 200);
+  await assertGold(db, 1, 86n);
+  await assertStock(db, 1, 9n);
+
+  const first = await sendReset(app, "first-reset");
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.deepEqual(receipt, { status: "reset", adventurers: 3, items: 3 });
+  await assertGold(db, 1, 100n);
+  await assertGold(db, 2, 120n);
+  await assertGold(db, 3, 70n);
+  await assertStock(db, 1, 12n);
+  await assertStock(db, 2, 5n);
+  await assertStock(db, 3, 1n);
+  assert.equal(await db.$count(orders), 0);
+  assert.equal(await db.$count(loot), 0);
+  await assertError(await post(app, orderPath, buy), 409, "stale_idempotency_key");
+  await assertError(await deposit(app, 1, "old-loot", 5), 409, "stale_idempotency_key");
+  await assertGold(db, 1, 100n);
+  await assertStock(db, 1, 12n);
+
+  const fresh = await post(app, orderPath, requestOrder("new-order"));
+  assert.equal(fresh.status, 201);
+  assert.ok((await fresh.json() as { id: number }).id > originalId);
+  const replay = await sendReset(app, "first-reset");
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), receipt);
+  await assertGold(db, 1, 93n);
+  await assertStock(db, 1, 11n);
+
+  assert.equal((await sendReset(app, "second-reset")).status, 200);
+  await assertError(await sendReset(app, "first-reset"), 409, "stale_idempotency_key");
+  await assertGold(db, 1, 100n);
+  await assertStock(db, 1, 12n);
+});
+
+test("reset refuses custom hero or inventory data without touching the old ledger", async (t) => {
+  const { db } = await setup(t);
+  const app = createApp(db, { demoResetEnabled: true });
+  const buy = requestOrder("first");
+  const bought = await post(app, orderPath, buy);
+  assert.equal(bought.status, 201);
+  await db.update(items).set({ priceGp: 8n }).where(eq(items.id, 1));
+  await assertError(await sendReset(app, "custom-price"), 409, "demo_reset_not_pristine");
+  await db.update(items).set({ priceGp: 7n }).where(eq(items.id, 1));
+  await db.insert(adventurers).values({ id: 1001, name: "Custom guest", characterClass: "fighter", goldPieces: 1n });
+  await assertError(await sendReset(app, "custom-guest"), 409, "demo_reset_not_pristine");
+  assert.equal(await db.$count(orders), 1);
+  assert.deepEqual(await (await post(app, orderPath, buy)).json(), await bought.json());
+  await assertGold(db, 1, 93n);
+  await assertGold(db, 1001, 1n);
+  await assertStock(db, 1, 11n);
+});
+
+test("a concurrent order, loot and reset leave exactly the operations committed after the reset", async (t) => {
+  const { db } = await setup(t);
+  const app = createApp(db, { demoResetEnabled: true });
+  const buy = requestOrder("racing-order");
+  const original = await Promise.all([
+    post(app, orderPath, buy),
+    sendReset(app, "racing-reset"),
+    deposit(app, 1, "racing-loot", 10),
+  ]);
+  assert.deepEqual(original.map((response) => response.status), [201, 200, 200]);
+  const orderReplay = await post(app, orderPath, buy);
+  const lootReplay = await deposit(app, 1, "racing-loot", 10);
+  const orderKept = orderReplay.status === 201;
+  const lootKept = lootReplay.status === 200;
+  if (!orderKept) await assertError(orderReplay, 409, "stale_idempotency_key");
+  if (!lootKept) await assertError(lootReplay, 409, "stale_idempotency_key");
+  await assertGold(db, 1, 100n - (orderKept ? 7n : 0n) + (lootKept ? 10n : 0n));
+  await assertStock(db, 1, 12n - (orderKept ? 1n : 0n));
+  assert.equal(await db.$count(orders), Number(orderKept));
+  assert.equal(await db.$count(loot), Number(lootKept));
+  assert.equal((await sendReset(app, "racing-reset")).status, 200);
 });

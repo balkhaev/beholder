@@ -14,6 +14,8 @@ services:
     environment:
       BEHOLDER_REQUIRE_EXISTING_DB: "1"
       BEHOLDER_SEED_DEMO: "0"
+      BEHOLDER_DEMO_RESET: ${BEHOLDER_DEMO_RESET:-0}
+      BEHOLDER_PUBLIC_ORIGIN: "https://${BEHOLDER_HOST:?Set a host name}"
     labels:
       org.opencontainers.image.revision: ${REVISION:?Set the deployed Git revision}
   web:

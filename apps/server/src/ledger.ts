@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import type { Database } from "@beholder/db";
+import { DEMO_ADVENTURERS, DEMO_ITEMS } from "@beholder/db/demo";
 import { adventurers, idempotencyRecords, items, loot, orders, type ReceiptBody } from "@beholder/db/schema/index";
-import { eq } from "drizzle-orm";
-import { MAX_SAFE_INTEGER, type LootInput, type OrderInput } from "./inputs";
+import { asc, eq, ne, sql } from "drizzle-orm";
+import { MAX_SAFE_INTEGER, type DemoResetInput, type LootInput, type OrderInput } from "./inputs";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type ReceiptStatus = 200 | 201 | 400 | 403 | 404 | 409;
 export type Outcome = { status: ReceiptStatus; body: ReceiptBody };
-type Write = OrderInput | LootInput;
+type Write = OrderInput | LootInput | DemoResetInput;
 
 export const failed = (status: ReceiptStatus, error: string, message: string): Outcome =>
   ({ status, body: { error, message } });
@@ -38,10 +39,17 @@ export async function idempotent(
   operationPath: string,
   input: Write,
   execute: (tx: Transaction) => Promise<Outcome>,
+  serializeReset = false,
 ): Promise<Outcome> {
   const key = input.idempotency_key;
   const digest = fingerprint(operationPath, input);
   return db.transaction(async (tx) => {
+    if (serializeReset) {
+      // The first write in old and new order/loot transactions is INSERT
+      // here (ROW EXCLUSIVE). Take a self-conflicting lock before reset's
+      // own INSERT so resets never upgrade competing table locks.
+      await tx.execute(sql`LOCK TABLE idempotency_records IN SHARE ROW EXCLUSIVE MODE`);
+    }
     const [claimed] = await tx.insert(idempotencyRecords).values({ key, fingerprint: digest })
       .onConflictDoNothing({ target: idempotencyRecords.key }).returning({ key: idempotencyRecords.key });
 
@@ -117,4 +125,44 @@ export async function depositLoot(tx: Transaction, heroId: number, input: LootIn
   return { status: 200, body: {
     id: row.id, adventurer_id: hero.id, gold_earned: input.gold_earned, gold_pieces: asSafeNumber(balance),
   } };
+}
+
+
+export async function resetDemo(tx: Transaction, input: DemoResetInput): Promise<Outcome> {
+  // All application mutations are already behind the idempotency write lock.
+  // Protect fixture validation and deletion from external table writes, too.
+  await tx.execute(sql`LOCK TABLE items, adventurers, orders, loot IN SHARE ROW EXCLUSIVE MODE`);
+  const heroes = await tx.select().from(adventurers).orderBy(asc(adventurers.id));
+  const inventory = await tx.select().from(items).orderBy(asc(items.id));
+  const canonicalHeroes = heroes.length === DEMO_ADVENTURERS.length
+    && DEMO_ADVENTURERS.every((expected, index) => {
+      const row = heroes[index];
+      return row?.id === expected.id && row.name === expected.name && row.characterClass === expected.characterClass;
+    });
+  const canonicalItems = inventory.length === DEMO_ITEMS.length
+    && DEMO_ITEMS.every((expected, index) => {
+      const row = inventory[index];
+      return row?.id === expected.id && row.name === expected.name
+        && row.category === expected.category && row.priceGp === expected.priceGp;
+    });
+  if (!canonicalHeroes || !canonicalItems) {
+    return failed(409, "demo_reset_not_pristine", "Demo reset was refused because the ledger contains custom hero or item data.");
+  }
+
+  await tx.delete(orders);
+  await tx.delete(loot);
+  for (const hero of DEMO_ADVENTURERS) {
+    await tx.update(adventurers).set({ goldPieces: hero.goldPieces }).where(eq(adventurers.id, hero.id));
+  }
+  for (const item of DEMO_ITEMS) {
+    await tx.update(items).set({ stock: item.stock }).where(eq(items.id, item.id));
+  }
+
+  // Old keys must never become reusable. Keep the original fingerprints but
+  // replace old outcomes with the same permanent stale response.
+  await tx.update(idempotencyRecords).set({
+    statusCode: 409,
+    responseBody: { error: "stale_idempotency_key", message: "This operation belongs to a previous demo ledger. Refresh before starting a new operation." },
+  }).where(ne(idempotencyRecords.key, input.idempotency_key));
+  return { status: 200, body: { status: "reset", adventurers: heroes.length, items: inventory.length } };
 }

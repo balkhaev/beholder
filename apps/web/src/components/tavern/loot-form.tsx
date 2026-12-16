@@ -1,15 +1,15 @@
 import type { FormEventHandler, ReactNode } from "react";
-import type { Hero, Issue, LootResult } from "../../tavern-model";
+import type { Hero, Issue } from "../../tavern-model";
 import { FieldIssue } from "./feedback";
 import { SectionTitle } from "./section-title";
 
 type Props = {
   hero?: Hero; earned: string; issue: Issue | null; locked: boolean; disabled: boolean;
-  notice: ReactNode; lootResult: LootResult | null; onAmountChange: (value: string) => void;
+  notice: ReactNode; onAmountChange: (value: string) => void;
   onTouch: () => void; onSubmit: FormEventHandler<HTMLFormElement>;
 };
 
-export function LootForm({ hero, earned, issue, locked, disabled, notice, lootResult, onAmountChange, onTouch, onSubmit }: Props) {
+export function LootForm({ hero, earned, issue, locked, disabled, notice, onAmountChange, onTouch, onSubmit }: Props) {
   return (
     <section className="section loot">
       <SectionTitle index="04" title="Сдача лута" />
@@ -23,7 +23,6 @@ export function LootForm({ hero, earned, issue, locked, disabled, notice, lootRe
         <button data-testid="loot-submit" className="secondary" type="submit" disabled={disabled}>Пополнить кошелёк</button>
       </form>
       {notice}
-      {lootResult && <div className="loot-result" role="status"><strong>Золото зачислено</strong><p>{lootResult.heroName}: начислено {lootResult.gold_earned} gp.</p></div>}
     </section>
   );
 }

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { describeTavernError, type TavernErrorInfo } from "./tavern-errors";
 import {
   getList, idempotencyKey, integer, lootPrecheck, orderPrecheck, purchaseTotal,
-  type Hero, type Item, type Lists, type LootReceipt, type LootResult,
-  type Operation, type OrderReceipt, type PurchaseResult,
+  type ActivityEntry, type Hero, type Item, type Lists, type LootReceipt,
+  type Operation, type OrderReceipt,
 } from "./tavern-model";
 import { GlobalNotice, OperationNotice } from "./components/tavern/feedback";
 import { HeroPicker } from "./components/tavern/hero-picker";
@@ -11,6 +11,11 @@ import { Inventory } from "./components/tavern/inventory";
 import { LootForm } from "./components/tavern/loot-form";
 import { PurchaseForm } from "./components/tavern/purchase-form";
 import { TavernHeader } from "./components/tavern/tavern-header";
+
+import { ActivityLog } from "./components/tavern/activity-log";
+import { SuccessToast, type Toast } from "./components/tavern/success-toast";
+import { DemoReset } from "./components/tavern/demo-reset";
+import { useDemoReset } from "./use-demo-reset";
 
 export function App() {
   const [heroes, setHeroes] = useState<Hero[]>([]);
@@ -26,17 +31,21 @@ export function App() {
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [message, setMessage] = useState<TavernErrorInfo | null>(null);
   const [messageKind, setMessageKind] = useState<Operation["kind"] | null>(null);
-  const [receipt, setReceipt] = useState<PurchaseResult | null>(null);
-  const [lootResult, setLootResult] = useState<LootResult | null>(null);
+  const [entries, setEntries] = useState<ActivityEntry[]>([]);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const seenReceipts = useRef(new Set<string>());
+  const dismissToast = useCallback((key: string) => setToast(current => current?.key === key ? null : current), []);
   const [pending, setPending] = useState<Operation | null>(null);
   const inFlight = useRef(false);
+  const reset = useDemoReset(resetConfirmed);
 
   const hero = heroes.find((row) => String(row.id) === heroId);
   const item = items.find((row) => String(row.id) === itemId);
   const units = integer(quantity);
   const amount = integer(earned);
   const estimated = item && units ? purchaseTotal(item.price_gp, units) : null;
-  const locked = busy || !!pending || loading;
+  const operationLocked = busy || !!pending || loading;
+  const locked = operationLocked || reset.running || reset.pending;
   const orderIssue = orderPrecheck({ hero, item, units, estimated });
   const lootIssue = lootPrecheck({ hero, amount });
   const orderServerMessage = messageKind === "order" ? message : null;
@@ -64,6 +73,29 @@ export function App() {
     if (results.some((result) => result.status === "rejected")) throw new Error("refresh failed");
   }
 
+  async function resetConfirmed(key: string) {
+    seenReceipts.current.clear();
+    setEntries([]);
+    setMessage(null);
+    setLoadError(null);
+    setNeedsRefresh(false);
+    setItemId("");
+    setHeroId("");
+    setQuantity("1");
+    setEarned("");
+    setEarnedTouched(false);
+    setToast({ key: "reset-" + key, title: "Демо сброшено", message: "Балансы и остатки возвращены к исходным." });
+    try {
+      await refresh();
+    } catch {
+      setLoadError({
+        title: "Демо сброшено",
+        message: "Сброс подтверждён, но балансы и остатки не загрузились.",
+        action: { id: "refresh", label: "Обновить список" },
+      });
+    }
+  }
+
   async function load() {
     setLoading(true);
     setLoadError(null);
@@ -79,6 +111,16 @@ export function App() {
   }
 
   useEffect(() => { void load(); }, []);
+
+  function record(entry: ActivityEntry) {
+    const key = entry.kind + "-" + entry.id;
+    if (seenReceipts.current.has(key)) return;
+    seenReceipts.current.add(key);
+    setEntries(list => [entry, ...list].slice(0, 24));
+    setToast(entry.kind === "order"
+      ? { key, title: "Оплачено", message: entry.heroName + " · списано " + entry.amount + " gp", showJournal: true }
+      : { key, title: "Золото зачислено", message: entry.heroName + ": начислено " + entry.amount + " gp.", showJournal: true });
+  }
 
   async function send(operation: Operation) {
     if (inFlight.current) return;
@@ -116,10 +158,16 @@ export function App() {
       } else {
         if (operation.kind === "order") {
           const orderReceipt = result as OrderReceipt;
-          setReceipt({ ...orderReceipt, itemName: operation.itemName, heroName: operation.heroName });
+          if (orderReceipt.status !== "paid" || !Number.isSafeInteger(orderReceipt.id) ||
+            !Number.isSafeInteger(orderReceipt.total_gp) || orderReceipt.total_gp < 0 ||
+            !Number.isSafeInteger(orderReceipt.quantity) || orderReceipt.quantity < 1) throw new Error("invalid receipt");
+          record({ kind: "order", id: orderReceipt.id, heroName: operation.heroName, itemName: operation.itemName,
+            recordedAt: Date.now(), amount: orderReceipt.total_gp, quantity: orderReceipt.quantity });
         } else {
           const lootReceipt = result as LootReceipt;
-          setLootResult({ ...lootReceipt, heroName: operation.heroName });
+          if (!Number.isSafeInteger(lootReceipt.id) || !Number.isSafeInteger(lootReceipt.gold_earned) ||
+            lootReceipt.gold_earned < 1 || !Number.isSafeInteger(lootReceipt.gold_pieces)) throw new Error("invalid receipt");
+          record({ kind: "loot", id: lootReceipt.id, heroName: operation.heroName, recordedAt: Date.now(), amount: lootReceipt.gold_earned });
           setEarned("");
           setEarnedTouched(false);
           // Use the server's value immediately, even if the following GET fails.
@@ -144,7 +192,6 @@ export function App() {
     event.preventDefault();
     if (locked || inFlight.current || loadError || needsRefresh) return;
     if (orderIssue || !hero || !item || !units) return;
-    setReceipt(null);
     void send({
       kind: "order",
       path: "/api/v1/orders",
@@ -161,7 +208,6 @@ export function App() {
       setEarnedTouched(true);
       return;
     }
-    setLootResult(null);
     void send({
       kind: "loot",
       path: "/api/v1/adventurers/" + encodeURIComponent(hero.id) + "/loot",
@@ -218,22 +264,26 @@ export function App() {
       <TavernHeader />
       <main className="counter">
         {loadError && <GlobalNotice info={loadError} onRefresh={!locked ? load : undefined} />}
-        <div className="main-column">
-          <HeroPicker hero={hero} heroes={heroes} heroId={heroId} loading={loading} locked={locked} onChange={changeHero} />
-          <Inventory items={items} itemId={itemId} loading={loading} locked={locked}
-            unavailable={!!loadError} onSelect={selectItem} onRefresh={load} />
-        </div>
+        <HeroPicker hero={hero} heroes={heroes} heroId={heroId} loading={loading} locked={locked} onChange={changeHero} />
+        <Inventory items={items} itemId={itemId} loading={loading} locked={locked}
+          unavailable={!!loadError} onSelect={selectItem} onRefresh={load} />
         <div className="aside-column">
           <PurchaseForm hero={hero} item={item} quantity={quantity} units={units}
             estimated={estimated} subtotal={subtotal} saving={saving} issue={shownOrderIssue}
             locked={locked} disabled={formsDisabled || !!orderIssue}
-            notice={operationNotice("order", orderServerMessage)} receipt={receipt}
+            notice={operationNotice("order", orderServerMessage)}
             onQuantityChange={changeQuantity} onSubmit={order} />
           <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
             disabled={formsDisabled || !!lootIssue} notice={operationNotice("loot", lootServerMessage)}
-            lootResult={lootResult} onAmountChange={changeLoot} onTouch={() => setEarnedTouched(true)} onSubmit={loot} />
+            onAmountChange={changeLoot} onTouch={() => setEarnedTouched(true)} onSubmit={loot} />
         </div>
+        <ActivityLog entries={entries} footer={
+          reset.enabled || reset.notice || reset.running || reset.pending
+            ? <DemoReset reset={reset} disabled={operationLocked || !!loadError || needsRefresh} />
+            : undefined
+        } />
       </main>
+      <SuccessToast toast={toast} onDismiss={dismissToast} />
       <footer><span aria-hidden="true">✦</span> «У Одноглазого Бехолдера» · Книга трактирщика</footer>
     </div>
   );

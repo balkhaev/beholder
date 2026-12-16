@@ -1,27 +1,17 @@
 import type { FormEventHandler, ReactNode } from "react";
-import type { Hero, Item, Issue, PurchaseResult } from "../../tavern-model";
+import type { Hero, Item, Issue } from "../../tavern-model";
 import { FieldIssue } from "./feedback";
 import { SectionTitle } from "./section-title";
-
-function Receipt({ result }: { result: PurchaseResult }) {
-  return (
-    <div className="receipt" role="status">
-      <span className="receipt-badge"><span aria-hidden="true">✓</span> Оплачено</span>
-      <p>{result.heroName} · {result.itemName} × {result.quantity}</p>
-      <strong data-testid="receipt-total">{result.total_gp} gp</strong>
-    </div>
-  );
-}
 
 type Props = {
   hero?: Hero; item?: Item; quantity: string; units: number | null;
   estimated: bigint | null; subtotal: bigint | null; saving: bigint;
   issue: Issue | null; locked: boolean; disabled: boolean; notice: ReactNode;
-  receipt: PurchaseResult | null; onQuantityChange: (value: string) => void;
+  onQuantityChange: (value: string) => void;
   onSubmit: FormEventHandler<HTMLFormElement>;
 };
 
-export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal, saving, issue, locked, disabled, notice, receipt, onQuantityChange, onSubmit }: Props) {
+export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal, saving, issue, locked, disabled, notice, onQuantityChange, onSubmit }: Props) {
   return (
     <section id="checkout" className="section ledger" aria-labelledby="checkout-heading">
       <SectionTitle index="03" title="Расчёт покупки" id="checkout-heading" />
@@ -48,7 +38,6 @@ export function PurchaseForm({ hero, item, quantity, units, estimated, subtotal,
         <button className="primary" data-testid="order-submit" type="submit" disabled={disabled}>Подтвердить покупку</button>
       </form>
       {notice}
-      {receipt && <Receipt result={receipt} />}
     </section>
   );
 }

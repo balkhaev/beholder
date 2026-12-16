@@ -13,8 +13,10 @@ export type Operation = { path: string; heroName: string; payload: RequestPayloa
   | { kind: "loot" }
 );
 export type Issue = Pick<TavernErrorInfo, "title" | "message" | "help" | "field" | "action">;
-export type PurchaseResult = OrderReceipt & { itemName: string; heroName: string };
-export type LootResult = LootReceipt & { heroName: string };
+export type ActivityEntry = { id: number; recordedAt: number; heroName: string; amount: number } & (
+  | { kind: "order"; itemName: string; quantity: number }
+  | { kind: "loot" }
+);
 
 export const classes = { fighter: "Воин", wizard: "Маг", rogue: "Плут" };
 export const categories = { potion: "Зелье", scroll: "Свиток", gear: "Снаряжение" };
