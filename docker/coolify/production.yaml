@@ -28,7 +28,7 @@ services:
         exec sh /usr/local/bin/start-api
     volumes:
       - type: bind
-        source: "${BEHOLDER_DB_PASSWORD_SOURCE:?Set a host-only read-only file}"
+        source: /opt/beholder-ops/coolify-db/postgres-password
         target: /run/secrets/beholder-db-password
         read_only: true
         bind:
