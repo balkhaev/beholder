@@ -243,10 +243,14 @@ export function App() {
       requestAnimationFrame(() => {
         const heading = document.getElementById("checkout-heading");
         heading?.focus({ preventScroll: true });
-        heading?.scrollIntoView({
-          block: "start",
-          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-        });
+        const primary = document.getElementById("checkout-primary");
+        const bounds = primary?.getBoundingClientRect();
+        if (primary && bounds && (bounds.bottom > window.innerHeight - 12 || bounds.top < 12)) {
+          primary.scrollIntoView({
+            block: "nearest",
+            behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+          });
+        }
       });
     }
   }
@@ -267,16 +271,14 @@ export function App() {
         <HeroPicker hero={hero} heroes={heroes} heroId={heroId} loading={loading} locked={locked} onChange={changeHero} />
         <Inventory items={items} itemId={itemId} loading={loading} locked={locked}
           unavailable={!!loadError} onSelect={selectItem} onRefresh={load} />
-        <div className="aside-column">
-          <PurchaseForm hero={hero} item={item} quantity={quantity} units={units}
+        <PurchaseForm hero={hero} item={item} quantity={quantity} units={units}
             estimated={estimated} subtotal={subtotal} saving={saving} issue={shownOrderIssue}
             locked={locked} disabled={formsDisabled || !!orderIssue}
             notice={operationNotice("order", orderServerMessage)}
             onQuantityChange={changeQuantity} onSubmit={order} />
-          <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
+        <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
             disabled={formsDisabled || !!lootIssue} notice={operationNotice("loot", lootServerMessage)}
             onAmountChange={changeLoot} onTouch={() => setEarnedTouched(true)} onSubmit={loot} />
-        </div>
         <ActivityLog entries={entries} footer={
           reset.enabled || reset.notice || reset.running || reset.pending
             ? <DemoReset reset={reset} disabled={operationLocked || !!loadError || needsRefresh} />

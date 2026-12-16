@@ -286,7 +286,7 @@ test.describe("узкий экран", () => {
     await page.goto("/");
     await expect(page.getByText("Склад пуст.", { exact: true })).toBeVisible();
     await expect(page.getByTestId("order-submit")).toBeDisabled();
-    await expect(page.getByLabel("Выберите героя")).toBeEnabled();
+    await expect(page.getByRole("combobox", { name: "Гость таверны" })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await page.getByRole("button", { name: "Обновить склад и баланс", exact: true }).click();
     await expect(page.getByTestId(`item-${availableItem.id}`)).toBeVisible();
@@ -473,6 +473,69 @@ test.describe("журнал операций на узком экране", () =
     await expect(toast).not.toBeVisible({ timeout: 9000 });
     await expect(orderRow).toBeVisible();
     await expect(lootRow).toBeVisible();
+  });
+});
+
+
+test.describe("быстрый расчёт с телефона", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+
+  test("касса показывает текущий баланс и остаток; для следующего товара количество начинается с единицы", async ({ page, request }) => {
+    const { hero, menu } = await serve(page, request, "fighter");
+    const potion = menu.find((row) => row.category === "potion");
+    const torch = menu.find((row) => row.category === "gear");
+    const checkout = page.getByRole("region", { name: "Расчёт покупки" });
+    const quantity = checkout.getByTestId("order-quantity");
+    const pay = checkout.getByTestId("order-submit");
+    const plus = checkout.getByRole("button", { name: "Увеличить количество" });
+
+    await page.getByTestId(`item-${potion.id}`).tap();
+    await expect(pay).toBeInViewport({ ratio: 0.9 });
+    const checkoutBuyer = checkout.getByTestId("checkout-buyer");
+    const checkoutStock = checkout.getByTestId("checkout-stock");
+    await expect(checkoutBuyer).toHaveText(`${hero.name} · ${hero.gold_pieces} gp`);
+    await expect(checkoutBuyer).toBeInViewport();
+    await expect(checkoutStock).toHaveText(`В наличии ${potion.stock} · ${potion.price_gp} gp/шт.`);
+    await expect(checkoutStock).toBeInViewport();
+    await plus.tap();
+    await plus.tap();
+    await expect(quantity).toHaveValue("3");
+    await expect(checkout.getByTestId("order-total")).toHaveText("19 gp");
+
+    async function payOnPhone() {
+      const result = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === ORDERS && response.request().method() === "POST",
+      );
+      await pay.tap();
+      const response = await result;
+      expect(response.status()).toBe(201);
+      return response.json();
+    }
+
+    const order = await payOnPhone();
+    expect(order.total_gp).toBe(19);
+    await expect(checkoutBuyer).toHaveText(`${hero.name} · ${hero.gold_pieces - 19} gp`);
+    await expect(checkoutBuyer).toBeInViewport();
+    await expect(checkoutStock).toHaveText(`В наличии ${potion.stock - 3} · ${potion.price_gp} gp/шт.`);
+    await expect(checkoutStock).toBeInViewport();
+    await expect(activityLog(page).getByTestId(`activity-order-${order.id}`)).toContainText(potion.name);
+
+    await checkout.getByRole("button", { name: "К товарам" }).tap();
+    await expect(page.getByTestId(`item-${potion.id}`)).toBeFocused();
+    await expect(page.getByTestId(`item-${potion.id}`)).toBeInViewport();
+
+    await page.getByTestId(`item-${torch.id}`).tap();
+    await expect(pay).toBeInViewport({ ratio: 0.9 });
+    await expect(quantity).toHaveValue("1");
+    await expect(checkout.getByTestId("order-total")).toHaveText(`${torch.price_gp} gp`);
+    const last = await payOnPhone();
+    expect(last.quantity).toBe(1);
+    expect(last.item_id).toBe(torch.id);
+    await expect(page.getByTestId(`item-${torch.id}`)).toHaveCount(0);
+    await expect(pay).toBeDisabled();
+    await expect(entries(page, "order")).toHaveCount(2);
+    expect((await rows(request, HEROES)).find((row) => row.id === hero.id).gold_pieces).toBe(hero.gold_pieces - 19 - torch.price_gp);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
 });
 

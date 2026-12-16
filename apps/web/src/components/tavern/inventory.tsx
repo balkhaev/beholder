@@ -26,8 +26,15 @@ function MenuItem({ row, selected, disabled, onSelect }: MenuItemProps) {
         <small>{categories[row.category] || row.category}</small>
         {row.category === "scroll" && <span className="magic-tag">Только магам</span>}
       </span>
-      <span className={"item-stock" + (row.stock <= 2 ? " low" : "")}>Остаток <b data-testid={"stock-" + row.id}>{row.stock}</b></span>
-      <span className="item-price">{row.price_gp} gp<small>за шт.</small></span>
+      <span className="item-numbers">
+        <span className="item-price">{row.price_gp} gp</span>
+        <span className={"item-stock" + (row.stock <= 2 ? " low" : "")}><span>в наличии </span><b data-testid={"stock-" + row.id}>{row.stock}</b></span>
+      </span>
+      <span className="item-select-mark" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14" height="14" stroke="currentColor" fill="none" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          {selected ? <path d="m3.5 8 3 3 6-6" /> : <path d="M8 3.5v9M3.5 8h9" />}
+        </svg>
+      </span>
     </button>
   );
 }
@@ -36,9 +43,12 @@ type Props = { loading: boolean; locked: boolean; unavailable: boolean; itemId: 
 
 export function Inventory({ loading, locked, unavailable, itemId, items, onSelect, onRefresh }: Props) {
   return (
-    <section className="section menu">
+    <section className="section menu" aria-labelledby="stock-heading">
       <div className="section-toolbar">
-        <SectionTitle index="02" title="Товары на складе" />
+        <div className="stock-heading">
+          <SectionTitle title="Товары на складе" id="stock-heading" />
+          <p>Выберите товар для покупки</p>
+        </div>
         <button className="quiet-button" type="button" disabled={locked} onClick={onRefresh} aria-label="Обновить склад и баланс">
           <span aria-hidden="true">↻</span> Обновить
         </button>

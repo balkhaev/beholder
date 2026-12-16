@@ -36,7 +36,7 @@ export function ActivityLog({ entries, footer }: { entries: ActivityEntry[]; foo
   return (
     <section className="section activity-log" aria-labelledby="activity-heading" data-testid="activity-log">
       <div className="section-toolbar activity-toolbar">
-        <SectionTitle index="05" title="Журнал операций" id="activity-heading" />
+        <SectionTitle title="Журнал операций" id="activity-heading" />
         <span className="activity-scope">На этой странице</span>
       </div>
       {entries.length

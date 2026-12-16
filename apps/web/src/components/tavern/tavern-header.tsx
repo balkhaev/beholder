@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 function EyeMark() {
   return (
     <svg viewBox="0 0 56 56" width="56" height="56" fill="none" aria-hidden="true">
@@ -11,15 +13,18 @@ function EyeMark() {
   );
 }
 
-export function TavernHeader() {
+export function TavernHeader({ actions }: { actions?: ReactNode }) {
   return (
     <header className="masthead">
       <div className="masthead-art" aria-hidden="true" />
       <div className="masthead-copy">
-        <div className="eyebrow"><span className="ornament"><EyeMark /></span> Книга трактирщика</div>
-        <h1>У Одноглазого Бехолдера</h1>
-        <p>Торгуйте с героями, проверяйте запасы и ведите счёт в золотых.</p>
+        <span className="ornament"><EyeMark /></span>
+        <div>
+          <div className="eyebrow">Книга трактирщика</div>
+          <h1>У Одноглазого Бехолдера</h1>
+        </div>
       </div>
+      {actions && <div className="masthead-actions">{actions}</div>}
     </header>
   );
 }
