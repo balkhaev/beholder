@@ -221,19 +221,6 @@ select:disabled, input:disabled { color: #bfa78e; border-color: #5f4939; }
 .ledger .secondary { color: #542f1d; background: #fff2d6; border-color: #a37553; }
 .ledger .secondary:hover { background: #fff8e9; }
 .loot .secondary { width: 100%; margin-top: 10px; }
-.action-notice:empty { display: none; }
-.action-notice {
-  margin-top: 12px;
-  border-left: 3px solid #a7482c;
-  border-radius: 3px;
-  background: #241a15;
-  color: #ffe0b9;
-  padding: 9px 11px;
-  font-size: .86rem;
-  line-height: 1.4;
-}
-.ledger .action-notice { background: #fff1d7; color: #602e1c; }
-.action-notice button { margin-top: 7px; }
 .receipt {
   border: 1px solid #7f865d;
   border-radius: 7px;
@@ -252,8 +239,7 @@ select:disabled, input:disabled { color: #bfa78e; border-color: #5f4939; }
 .receipt p, .loot-result { font-size: .85rem; margin: 3px 0; }
 .receipt strong { font-variant-numeric: tabular-nums; }
 .loot-result { margin-top: 11px; color: #d3e2ab; }
-.feedback { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.feedback p { color: #ffe0b9; }
+.feedback { grid-column: 1 / -1; padding: 0; border: 0; background: none; }
 footer { margin-top: 19px; font-size: .76rem; color: var(--muted); text-align: center; }
 footer span { color: var(--gold); margin-right: 4px; }
 
@@ -348,48 +334,102 @@ input[aria-invalid="true"] { border-color: #b95537; box-shadow: inset 0 0 0 1px 
 .estimate small { display: block; font-size: .69rem; }
 .estimate > div { display: flex; gap: .55rem; align-items: baseline; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .estimate del { font-size: .78rem; color: #694f39; }
-.field-issue:empty { display: none; }
-.field-issue-content {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  margin: 0 0 10px;
-  padding: 8px 9px;
-  border: 1px solid #a96a4a;
-  border-radius: 5px;
-  background: #fff0d9;
-  color: #642c1a;
-  font-size: .82rem;
-  line-height: 1.4;
-}
-.loot .field-issue-content { margin: 8px 0 0; color: #ffdfc8; background: #492c21; border-color: #9c5e40; }
-.field-issue-content p { font-weight: 680; }
-.field-issue-content small { display: block; font-size: .77rem; margin-top: 2px; }
-.issue-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-  font-weight: 760;
-  font-size: .68rem;
-  line-height: 1;
-}
 @media (max-width: 390px) {
   .section-toolbar .section-title { font-size: clamp(1.13rem, 5.2vw, 1.49rem); }
   .magic-tag { margin-left: .24rem; }
   .hero-class strong i { margin-right: .12rem; }
 }
-.issue-link {
-  display: inline-block;
-  color: inherit;
-  font-size: .77rem;
-  font-weight: 680;
-  text-underline-offset: .15em;
-  margin-top: 3px;
+
+/* The ledger uses separate warning, waiting, and confirmed states. */
+.field-issue:empty, .operation-feedback:empty { display: none; }
+.field-issue:not(:empty), .operation-feedback:not(:empty) { margin-top: 10px; }
+.notice-card {
+  --notice-bg: #41291f;
+  --notice-border: #8d5b44;
+  --notice-ink: #ffe1ca;
+  --notice-muted: #e8c1a8;
+  --notice-accent: #ffd1ab;
+  display: grid;
+  grid-template-columns: 23px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 12px;
+  color: var(--notice-ink);
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  border-left: 3px solid var(--notice-accent);
+  border-radius: 7px;
+  font-size: .85rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
-.issue-link:hover { text-decoration-thickness: 2px; }
-.issue-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 2px; }
+.notice-title { font-weight: 780; margin-bottom: 3px; }
+.notice-card .notice-help { color: var(--notice-muted); font-size: .78rem; margin-top: 3px; }
+.notice-card.pending {
+  --notice-bg: #3b2e20;
+  --notice-border: #8a6943;
+  --notice-ink: #ffe6bc;
+  --notice-muted: #e8cfa4;
+  --notice-accent: #f0c383;
+}
+.notice-card.working {
+  --notice-bg: #332c22;
+  --notice-border: #705b45;
+  --notice-ink: #eedbc0;
+  --notice-accent: #dbb984;
+  align-items: center;
+}
+.ledger .notice-card {
+  --notice-bg: #fff1d9;
+  --notice-border: #ba8f68;
+  --notice-ink: #522817;
+  --notice-muted: #705039;
+  --notice-accent: #a45031;
+}
+.ledger .notice-card.pending { --notice-bg: #fff0cd; --notice-accent: #927143; }
+.ledger .notice-card.working { --notice-bg: #f8e9ca; --notice-accent: #9a7a4e; }
+.notice-mark {
+  display: grid;
+  place-items: center;
+  height: 22px;
+  border: 1px solid var(--notice-accent);
+  color: var(--notice-accent);
+  border-radius: 50%;
+  font-size: .77rem;
+  font-weight: 790;
+}
+.notice-link, .notice-button {
+  margin-top: 5px;
+  min-height: 34px;
+  color: inherit;
+  font-weight: 720;
+  font-size: .8rem;
+  border-radius: 4px;
+  text-align: left;
+}
+.notice-link { padding: 2px 0; border: 0; background: none; text-decoration: underline; text-underline-offset: .15em; }
+.notice-link:hover { text-decoration-thickness: 2px; }
+.notice-button { padding: 4px 8px; border: 1px solid var(--notice-border); background: transparent; }
+.notice-button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.notice-link:focus-visible, .notice-button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.shelf-state {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  padding: 15px 12px;
+  background: #251d17;
+  border: 1px dashed #795f45;
+  color: #f0ddbe;
+  border-radius: 8px;
+  font-size: .9rem;
+}
+.shelf-state:has(.shelf-skeleton) { display: block; }
+.shelf-state p { font-size: .82rem; }
+.shelf-symbol { color: #e5ba7e; font-size: 1.2rem; }
+.shelf-skeleton { margin-top: 9px; display: grid; gap: 6px; }
+.shelf-skeleton span { height: 8px; width: min(60%, 165px); border-radius: 4px; background: #4a3828; }
+.shelf-skeleton span + span { width: min(38%, 125px); }
+.loot-result { padding: 10px 12px; border: 1px solid #68704a; border-radius: 7px; background: #2e3523; }
+.loot-result p { margin-top: 2px; }
+.receipt-badge > span { margin-right: .25rem; }

@@ -162,8 +162,10 @@ test("чужая покупка меняет остаток: после 409 ме
   const response = await submit(page);
   expect(response.status()).toBe(409);
   expect(await response.json()).toMatchObject({ error: "out_of_stock" });
-  await expect(page.getByRole("alert")).toContainText("На складе уже нет");
+  await expect(page.getByTestId("order-notice").getByRole("alert")).toContainText("На складе уже нет");
+  await expect(page.getByTestId("loot-notice").getByRole("alert")).not.toBeVisible();
   await expect(page.getByTestId(`stock-${potion.id}`)).toHaveText(String(potion.stock - 1));
+  await expect(page.getByTestId("order-submit")).toBeDisabled();
   expect(await rows(request, HEROES)).toContainEqual(hero);
 });
 
@@ -175,8 +177,11 @@ test("недостаток золота показан до отправки и 
   const total = scroll.price_gp * scroll.stock;
   const price = scroll.stock >= 3 ? Math.ceil(total * 9 / 10) : total;
   expect(price).toBeGreaterThan(hero.gold_pieces);
-  await expect(page.getByTestId("order-validation")).toContainText("не хватает золота");
+  const issue = page.getByTestId("order-validation");
+  await expect(issue).toContainText("не хватает золота");
   await expect(page.getByTestId("order-submit")).toBeDisabled();
+  await issue.getByRole("button", { name: "Перейти к сдаче лута" }).click();
+  await expect(page.getByTestId("loot-amount")).toBeFocused();
   await expect(page.getByTestId("receipt-total")).not.toBeVisible();
   expect(await rows(request, HEROES)).toContainEqual(hero);
   expect(await rows(request, MENU)).toContainEqual(scroll);
@@ -197,7 +202,8 @@ test("завышенный остаток кошелька в интерфейс
   const response = await submit(page);
   expect(response.status()).toBe(400);
   expect(await response.json()).toMatchObject({ error: "not_enough_gold" });
-  await expect(page.getByRole("alert")).toContainText("не хватает золота");
+  await expect(page.getByTestId("order-notice").getByRole("alert")).toContainText("не хватает золота");
+  await expect(page.getByTestId("loot-notice").getByRole("alert")).not.toBeVisible();
   await expect(page.getByTestId("receipt-total")).not.toBeVisible();
   expect(await rows(request, HEROES)).toContainEqual(wizard);
   expect(await rows(request, MENU)).toContainEqual(scroll);
@@ -262,15 +268,43 @@ test("пока запрос выполняется, обе формы не по�
 test.describe("узкий экран", () => {
   test.use({ viewport: { width: 320, height: 720 } });
 
-  test("пустой склад обозначен, форма покупки недоступна", async ({ page }) => {
-    // All purchase/stock tests above use the real API. Here we set just the
-    // visual state without emptying the fixture for tests run after this one.
-    await page.route(MENU, (route) => route.fulfill({ json: [] }));
+  test("пустой склад обозначен, после обновления меню снова доступно", async ({ page, request }) => {
+    // Simulate one empty observation without exhausting the shared test fixture.
+    await page.route(MENU, (route) => route.fulfill({ json: [] }), { times: 1 });
+    const [availableItem] = await rows(request, MENU);
     await page.goto("/");
     await expect(page.getByText("Склад пуст.", { exact: true })).toBeVisible();
     await expect(page.getByTestId("order-submit")).toBeDisabled();
     await expect(page.getByLabel("Выберите героя")).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.getByRole("button", { name: "Обновить склад и баланс", exact: true }).click();
+    await expect(page.getByTestId(`item-${availableItem.id}`)).toBeVisible();
+    await expect(page.getByText("Склад пуст.", { exact: true })).not.toBeVisible();
+  });
+
+  test("ошибки принадлежат своим формам; подсказка к свитку переводит фокус к выбору героя", async ({ page, request }) => {
+    const { menu } = await serve(page, request, "fighter");
+    const writes = observeWrites(page);
+    const scroll = menu.find((row) => row.category === "scroll");
+    await order(page, scroll, 1);
+    const orderIssue = page.getByTestId("order-validation");
+    const lootIssue = page.getByTestId("loot-validation");
+    const lootAmount = page.getByTestId("loot-amount");
+    await lootAmount.fill("0");
+    await expect(lootIssue).toContainText(/целое число монет/i);
+    await expect(lootAmount).toHaveAttribute("aria-invalid", "true");
+    await expect(lootAmount).toHaveAccessibleDescription(/целое число монет/i);
+    await expect(orderIssue).toContainText("Свитки может покупать только маг");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await orderIssue.getByRole("button", { name: "Выбрать мага" }).click();
+    await expect(page.getByTestId("hero-select")).toBeFocused();
+    const mage = (await rows(request, HEROES)).find((row) => row.character_class === "wizard");
+    await page.getByTestId("hero-select").selectOption(String(mage.id));
+    await expect(orderIssue).not.toContainText("Свитки может покупать только маг");
+    await expect(page.getByTestId("order-submit")).toBeEnabled();
+    await expect(page.getByTestId("loot-submit")).toBeDisabled();
+    await expect(lootIssue).toContainText(/целое число монет/i);
+    expect(writes).toEqual([]);
   });
 });
 
@@ -326,4 +360,34 @@ test("тайм-аут после записи на сервере оставля
   } finally {
     release();
   }
+});
+
+test("первая загрузка показывает ожидание и позволяет повторить чтение после ошибки", async ({ page, request }) => {
+  const [availableItem] = await rows(request, MENU);
+  let release;
+  const paused = new Promise((resolve) => { release = resolve; });
+  await page.route(MENU, async (route) => {
+    await paused;
+    await route.fulfill({ status: 503, json: { error: "temporary_unavailable" } });
+  }, { times: 1 });
+
+  const writes = observeWrites(page);
+  await page.goto("/");
+  try {
+    await expect(page.getByText("Загружаем меню…", { exact: true })).toBeVisible();
+    await expect(page.getByText("Склад пуст.", { exact: true })).not.toBeVisible();
+  } finally {
+    release();
+  }
+  const notice = page.getByTestId("global-notice");
+  await expect(notice.getByRole("alert")).toContainText(/не удалось/i);
+  await expect(page.getByText("Склад пуст.", { exact: true })).not.toBeVisible();
+  const recovered = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === MENU && response.ok()
+  );
+  await notice.getByRole("button", { name: "Обновить список" }).click();
+  await recovered;
+  await expect(page.getByTestId(`item-${availableItem.id}`)).toBeVisible();
+  await expect(notice.getByRole("alert")).not.toBeVisible();
+  expect(writes).toEqual([]);
 });
