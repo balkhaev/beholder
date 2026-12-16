@@ -1,10 +1,14 @@
-FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-WORKDIR /srv
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt && useradd --create-home --uid 10001 innkeeper
-COPY --chown=innkeeper:innkeeper backend/ ./
+FROM node:24-alpine AS build
+WORKDIR /workspace
+COPY . ./
+RUN npm ci --no-audit --no-fund
+RUN npm run build --workspace server
+
+FROM node:24-alpine
+WORKDIR /workspace
+ENV NODE_ENV=production
+COPY --from=build --chown=node:node /workspace/ /workspace/
 COPY docker/start-api.sh /usr/local/bin/start-api
-USER innkeeper
+USER node
 EXPOSE 8000
 CMD ["sh", "/usr/local/bin/start-api"]

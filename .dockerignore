@@ -1,20 +1,25 @@
-# Only send application sources to the Docker daemon.
+# Only generated-stack sources, the test suite, and shared Docker packaging.
 *
-!backend/
-!backend/**
-!frontend/
-!frontend/**
+!package.json
+!package-lock.json
+!tsconfig.json
+!apps/
+!apps/**
+!packages/
+!packages/**
+!contracts/
+!contracts/**
 !e2e/
 !e2e/**
 !docker/
 !docker/**
 **/node_modules
-**/.venv
-**/venv
-**/__pycache__
-**/.pytest_cache
 **/dist
+**/.vite
 **/.env*
+!apps/web/.env.schema
+!apps/server/.env.schema
+!packages/db/.env.schema
 **/test-results
 **/playwright-report
 **/.git

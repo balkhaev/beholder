@@ -11,4 +11,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: sh docker/check.sh
+      - run: sh docker/check-upgrade.sh
