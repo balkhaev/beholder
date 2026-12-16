@@ -7,7 +7,8 @@ services:
     depends_on:
       web:
         condition: service_healthy
+    network_mode: service:web
     environment:
-      BASE_URL: http://web:8080
+      BASE_URL: http://127.0.0.1:8080
       CI: "1"
     shm_size: 1gb
