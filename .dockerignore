@@ -1,0 +1,22 @@
+# Only send application sources to the Docker daemon.
+*
+!backend/
+!backend/**
+!frontend/
+!frontend/**
+!e2e/
+!e2e/**
+!docker/
+!docker/**
+**/node_modules
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/dist
+**/.env*
+**/test-results
+**/playwright-report
+**/.git
+**/.DS_Store
+**/*.log

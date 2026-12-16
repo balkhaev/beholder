@@ -1,0 +1,13 @@
+# Only for a disposable test project. The browser exercises the real web/API stack.
+services:
+  e2e:
+    build:
+      context: .
+      dockerfile: docker/e2e.Dockerfile
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      BASE_URL: http://web:8080
+      CI: "1"
+    shm_size: 1gb

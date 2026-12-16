@@ -1,0 +1,36 @@
+# Additional settings for Traefik (Compose 2.24.4+).
+# No host ports, and only the web service joins the proxy network.
+services:
+  db:
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique URL-safe POSTGRES_PASSWORD}
+  api:
+    mem_limit: 384m
+    cpus: 1
+    labels:
+      org.opencontainers.image.revision: ${REVISION:?Set the deployed Git revision}
+  web:
+    mem_limit: 128m
+    cpus: 0.5
+    ports: !reset []
+    networks: [default, proxy]
+    labels:
+      org.opencontainers.image.revision: ${REVISION:?Set the deployed Git revision}
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-coolify}
+      traefik.http.routers.beholder-http.rule: "Host(`${BEHOLDER_HOST:?Set a host name}`)"
+      traefik.http.routers.beholder-http.entrypoints: http
+      traefik.http.routers.beholder-http.middlewares: beholder-tls
+      traefik.http.middlewares.beholder-tls.redirectscheme.scheme: https
+      traefik.http.routers.beholder-https.rule: "Host(`${BEHOLDER_HOST:?Set a host name}`)"
+      traefik.http.routers.beholder-https.entrypoints: https
+      traefik.http.routers.beholder-https.tls: "true"
+      traefik.http.routers.beholder-https.tls.certresolver: letsencrypt
+      traefik.http.services.beholder-web.loadbalancer.server.port: "8080"
+
+networks:
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK:-coolify}
