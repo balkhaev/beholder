@@ -1,0 +1,56 @@
+/* A portrait built into the sign. Its static and live frames take the same space. */
+.masthead:has(.innkeeper-portrait) {
+  --innkeeper-width: clamp(118px, 16vw, 182px);
+  min-height: 113px;
+}
+.masthead:has(.innkeeper-portrait) .masthead-copy { padding-inline-end: calc(var(--innkeeper-width) + 13px); }
+.masthead:has(.innkeeper-portrait) .masthead-art { opacity: .43; }
+.masthead:has(.innkeeper-portrait) .masthead-actions { z-index: 1; }
+
+.innkeeper-portrait {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 145px;
+  width: var(--innkeeper-width);
+  pointer-events: none;
+  user-select: none;
+  isolation: isolate;
+}
+.innkeeper-portrait::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px 4px;
+  opacity: .86;
+  background: radial-gradient(ellipse at 50% 62%, #9a5d356b, #b37a3f20 54%, transparent 73%);
+  transition: opacity .25s ease, filter .25s ease;
+}
+.innkeeper-portrait[data-reaction="selected"]::before { opacity: 1; filter: brightness(1.17); }
+.innkeeper-portrait[data-reaction="paid"]::before { opacity: 1; filter: brightness(1.55); }
+.innkeeper-portrait[data-reaction="loot"]::before { opacity: 1; filter: brightness(1.42) hue-rotate(16deg); }
+.innkeeper-portrait[data-reaction="error"]::before { opacity: 1; filter: brightness(.90) hue-rotate(-19deg); }
+.innkeeper-poster, .innkeeper-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transition: opacity .16s ease;
+}
+.innkeeper-poster { object-fit: contain; }
+.innkeeper-canvas { opacity: 0; }
+.innkeeper-portrait[data-presentation="live"] .innkeeper-poster { opacity: 0; }
+.innkeeper-portrait[data-presentation="live"] .innkeeper-canvas { opacity: 1; }
+
+@media (max-width: 760px) {
+  .masthead:has(.innkeeper-portrait) { --innkeeper-width: clamp(64px, 18vw, 105px); min-height: 76px; }
+  .masthead:has(.innkeeper-portrait) .masthead-copy { padding-inline-end: calc(var(--innkeeper-width) + 2px); }
+  .masthead:has(.innkeeper-portrait) .ornament svg { width: 29px; height: 29px; }
+  .innkeeper-portrait { inset-inline-end: 50px; }
+}
+@media (max-width: 420px) {
+  .masthead:has(.innkeeper-portrait) h1 { font-size: clamp(1.12rem, 4.85vw, 1.30rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .innkeeper-portrait::before, .innkeeper-poster, .innkeeper-canvas { transition: none; }
+}

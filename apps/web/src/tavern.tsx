@@ -11,6 +11,7 @@ import { Inventory } from "./components/tavern/inventory";
 import { LootForm } from "./components/tavern/loot-form";
 import { PurchaseForm } from "./components/tavern/purchase-form";
 import { TavernHeader } from "./components/tavern/tavern-header";
+import type { InnkeeperCue } from "./components/tavern/innkeeper-portrait";
 import { TracePanel } from "./components/tavern/trace-panel";
 import { tracedFetch } from "./tavern-trace";
 
@@ -51,6 +52,7 @@ export function App() {
   const [messages, setMessages] = useState<OperationMessages>(noMessages);
   const [entries, setEntries] = useState<ActivityEntry[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [innkeeperCue, setInnkeeperCue] = useState<InnkeeperCue | null>(null);
   const seenReceipts = useRef(new Set<string>());
   const dismissToast = useCallback((key: string) => setToast(current => current?.key === key ? null : current), []);
   const [pending, setPending] = useState<Operation | null>(null);
@@ -134,10 +136,15 @@ export function App() {
 
   useEffect(() => { void load(); }, []);
 
+  function reactInnkeeper(kind: InnkeeperCue["kind"]) {
+    setInnkeeperCue({ kind, at: performance.now() });
+  }
+
   function record(entry: ActivityEntry) {
     const key = entry.kind + "-" + entry.id;
     if (seenReceipts.current.has(key)) return;
     seenReceipts.current.add(key);
+    reactInnkeeper(entry.kind === "order" ? "paid" : "loot");
     setEntries(list => [entry, ...list].slice(0, 24));
     setToast(entry.kind === "order"
       ? { key, title: "Оплачено", message: entry.heroName + " · списано " + entry.amount + " gp", showJournal: true }
@@ -178,6 +185,7 @@ export function App() {
           }
         }
         setOperationMessage(operation.kind, info);
+        reactInnkeeper("error");
       } else {
         if (operation.kind === "order") {
           const orderReceipt = result as OrderReceipt;
@@ -207,6 +215,7 @@ export function App() {
     } catch {
       setPending(operation);
       setOperationMessage(operation.kind, describeTavernError("unknown_outcome", { flow: operation.kind }));
+      reactInnkeeper("error");
     } finally {
       inFlight.current = false;
       setActiveOperation(null);
@@ -265,6 +274,8 @@ export function App() {
   function selectItem(id: number) {
     if (itemId !== String(id)) changeQuantity("1");
     setItemId(String(id));
+    const selected = items.find(row => row.id === id);
+    reactInnkeeper(selected?.category === "scroll" && hero && hero.character_class !== "wizard" ? "error" : "selected");
     if (window.matchMedia("(max-width: 760px)").matches) {
       requestAnimationFrame(() => {
         const heading = document.getElementById("checkout-heading");
@@ -301,7 +312,7 @@ export function App() {
 
   return (
     <div className="page">
-      <TavernHeader actions={<TracePanel />} />
+      <TavernHeader actions={<TracePanel />} innkeeperCue={innkeeperCue} />
       <p className="visually-hidden" role="status" aria-atomic="true">{announcement}</p>
       <main className="counter">
         {loadError && <GlobalNotice info={loadError} disabled={locked} busyAction={loadSource === "global" ? "refresh" : undefined} onRefresh={() => { void load("global"); }} />}

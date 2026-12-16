@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { InnkeeperPortrait, type InnkeeperCue } from "./innkeeper-portrait";
 
 function EyeMark() {
   return (
@@ -13,7 +14,7 @@ function EyeMark() {
   );
 }
 
-export function TavernHeader({ actions }: { actions?: ReactNode }) {
+export function TavernHeader({ actions, innkeeperCue }: { actions?: ReactNode; innkeeperCue: InnkeeperCue | null }) {
   return (
     <header className="masthead">
       <div className="masthead-art" aria-hidden="true" />
@@ -24,6 +25,7 @@ export function TavernHeader({ actions }: { actions?: ReactNode }) {
           <h1>У Одноглазого Бехолдера</h1>
         </div>
       </div>
+      <InnkeeperPortrait cue={innkeeperCue} />
       {actions && <div className="masthead-actions">{actions}</div>}
     </header>
   );
