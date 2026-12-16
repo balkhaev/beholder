@@ -7,10 +7,10 @@ import { SectionTitle } from "./section-title";
 type Props = {
   hero?: Hero; earned: string; issue: Issue | null; locked: boolean; disabled: boolean; busy: boolean;
   notice: ReactNode; onAmountChange: (value: string) => void;
-  onTouch: () => void; onSubmit: FormEventHandler<HTMLFormElement>;
+  onSubmit: FormEventHandler<HTMLFormElement>;
 };
 
-export function LootForm({ hero, earned, issue, locked, disabled, busy, notice, onAmountChange, onTouch, onSubmit }: Props) {
+export function LootForm({ hero, earned, issue, locked, disabled, busy, notice, onAmountChange, onSubmit }: Props) {
   return (
     <section className="section loot" aria-labelledby="loot-heading">
       <SectionTitle title="Сдача лута" id="loot-heading" />
@@ -19,7 +19,7 @@ export function LootForm({ hero, earned, issue, locked, disabled, busy, notice, 
         <div className="loot-controls">
           <input id="earned" data-testid="loot-amount" type="number" inputMode="numeric" min="1" step="1" required placeholder="Например, 12" value={earned} disabled={locked || !hero}
           aria-invalid={issue?.field === "earned" || undefined} aria-describedby="loot-target loot-validation loot-notice"
-            onBlur={onTouch} onChange={(event) => onAmountChange(event.target.value)} />
+            onChange={(event) => onAmountChange(event.target.value)} />
           <AsyncActionButton busy={busy} data-testid="loot-submit" className="secondary" type="submit" disabled={disabled}>Зачислить</AsyncActionButton>
         </div>
         <p id="loot-target" className="hint">{hero ? "Зачислится на счёт: " + hero.name : "Выберите героя, чтобы пополнить кошелёк."}</p>

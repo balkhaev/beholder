@@ -41,7 +41,7 @@ export function App() {
   const [itemId, setItemId] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [earned, setEarned] = useState("");
-  const [earnedTouched, setEarnedTouched] = useState(false);
+  const [lootSubmitAttempted, setLootSubmitAttempted] = useState(false);
   const [loadSource, setLoadSource] = useState<LoadSource | null>("initial");
   const [activeOperation, setActiveOperation] = useState<{ kind: OperationKind; attempt: "submit" | "retry" } | null>(null);
   const reading = useRef(false);
@@ -69,7 +69,7 @@ export function App() {
   const orderIssue = orderPrecheck({ hero, item, units, estimated });
   const lootIssue = lootPrecheck({ hero, amount });
   const shownOrderIssue = !loadError && !messages.order && item ? orderIssue : null;
-  const shownLootIssue = !loadError && !messages.loot && (earnedTouched || earned !== "") ? lootIssue : null;
+  const shownLootIssue = !loadError && !messages.loot && (lootSubmitAttempted || earned.trim() !== "") ? lootIssue : null;
   const subtotal = item && units ? BigInt(item.price_gp) * BigInt(units) : null;
   const saving = subtotal !== null && estimated !== null ? subtotal - estimated : 0n;
 
@@ -102,7 +102,7 @@ export function App() {
     setHeroId("");
     setQuantity("1");
     setEarned("");
-    setEarnedTouched(false);
+    setLootSubmitAttempted(false);
     setToast({ key: "reset-" + key, title: "Демо сброшено", message: "Балансы и остатки возвращены к исходным." });
     try {
       await refresh();
@@ -200,7 +200,7 @@ export function App() {
             lootReceipt.gold_earned < 1 || !Number.isSafeInteger(lootReceipt.gold_pieces)) throw new Error("invalid receipt");
           record({ kind: "loot", id: lootReceipt.id, heroName: operation.heroName, recordedAt: Date.now(), amount: lootReceipt.gold_earned });
           setEarned("");
-          setEarnedTouched(false);
+          setLootSubmitAttempted(false);
           // Use the server's value immediately, even if the following GET fails.
           setHeroes((list) => list.map((row) => row.id === lootReceipt.adventurer_id ? { ...row, gold_pieces: lootReceipt.gold_pieces } : row));
         }
@@ -240,7 +240,7 @@ export function App() {
     event.preventDefault();
     if (locked || inFlight.current || loadError || needsRefresh) return;
     if (lootIssue || !hero || !amount) {
-      setEarnedTouched(true);
+      setLootSubmitAttempted(true);
       return;
     }
     void send({
@@ -267,7 +267,7 @@ export function App() {
 
   function changeLoot(value: string) {
     setEarned(value);
-    setEarnedTouched(true);
+    setLootSubmitAttempted(false);
     clearMessage("loot");
   }
 
@@ -326,7 +326,7 @@ export function App() {
             onQuantityChange={changeQuantity} onSubmit={order} />
         <LootForm hero={hero} earned={earned} issue={shownLootIssue} locked={locked}
             disabled={formsDisabled || !!lootIssue} busy={activeOperation?.kind === "loot" && activeOperation.attempt === "submit"} notice={operationNotice("loot")}
-            onAmountChange={changeLoot} onTouch={() => setEarnedTouched(true)} onSubmit={loot} />
+            onAmountChange={changeLoot} onSubmit={loot} />
         <ActivityLog entries={entries} footer={
           reset.enabled || reset.notice || reset.running || reset.pending
             ? <DemoReset reset={reset} disabled={operationLocked || !!loadError || needsRefresh} />

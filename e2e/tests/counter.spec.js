@@ -759,3 +759,63 @@ test("сброс демо: отмена ничего не меняет, подт
   expect((await rows(request, HEROES)).map(({ id, gold_pieces }) => [id, gold_pieces])).toEqual([[1, 100], [2, 120], [3, 70]]);
   expect((await rows(request, MENU)).map(({ id, stock }) => [id, stock])).toEqual([[1, 12], [2, 5], [3, 1]]);
 });
+
+test("пустая сумма лута при потере фокуса нейтральна, валидная сумма зачисляется", async ({ page, request }) => {
+  const { hero } = await serve(page, request, "fighter");
+  const amount = page.getByTestId("loot-amount");
+  const submitLoot = page.getByTestId("loot-submit");
+  const issue = page.getByTestId("loot-validation");
+  const writes = observeWrites(page);
+
+  async function expectNeutral() {
+    await expect(amount).toHaveValue("");
+    await expect(issue).toBeEmpty();
+    await expect(amount).not.toHaveAttribute("aria-invalid", "true");
+    await expect(submitLoot).toBeDisabled();
+  }
+
+  await amount.focus();
+  await amount.blur();
+  await expectNeutral();
+
+  for (const invalid of ["0", "2.5", "9007199254740992"]) {
+    await amount.fill(invalid);
+    await amount.blur();
+    await expect(issue).toContainText("Введите положительное целое число монет.");
+    await expect(amount).toHaveAttribute("aria-invalid", "true");
+    await expect(submitLoot).toBeDisabled();
+    await amount.fill("");
+    await amount.blur();
+    await expectNeutral();
+  }
+
+  // A native numeric input normalizes whitespace to empty before React sees it.
+  await amount.fill("0");
+  await amount.evaluate((input) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, " \t ");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await amount.blur();
+  await expectNeutral();
+
+  // An explicit submit still runs the guard even if called without its button.
+  await amount.evaluate((input) => input.form.requestSubmit());
+  await expect(issue).toContainText("Введите положительное целое число монет.");
+  expect(writes).toEqual([]);
+
+  await amount.fill("3");
+  await amount.blur();
+  await expect(issue).toBeEmpty();
+  await expect(submitLoot).toBeEnabled();
+  const path = HEROES + "/" + hero.id + "/loot";
+  const receipt = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === path && response.request().method() === "POST",
+  );
+  await submitLoot.click();
+  const response = await receipt;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ gold_earned: 3, gold_pieces: hero.gold_pieces + 3 });
+  await expect(page.getByTestId("hero-balance")).toHaveText(String(hero.gold_pieces + 3) + " gp");
+  await expectNeutral();
+  expect(writes).toEqual([path]);
+});
