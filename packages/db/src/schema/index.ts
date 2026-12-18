@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, index, integer, jsonb, pgTable, timestamp, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, pgTable, timestamp, varchar } from "drizzle-orm/pg-core";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
@@ -8,6 +8,7 @@ export const adventurers = pgTable("adventurers", {
   name: varchar({ length: 120 }).notNull(),
   characterClass: varchar("character_class", { length: 16, enum: ["fighter", "wizard", "rogue"] }).notNull(),
   goldPieces: bigint("gold_pieces", { mode: "bigint" }).notNull(),
+  isCursed: boolean("is_cursed").notNull().default(false),
 }, (t) => [
   check("ck_adventurers_balance", sql`${t.goldPieces} >= 0`),
   check("ck_adventurers_class", sql`${t.characterClass} IN ('fighter','wizard','rogue')`),

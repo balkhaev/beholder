@@ -85,6 +85,14 @@ export function describeTavernError(code: string | undefined, context: TavernErr
         refresh: "adventurers",
         action: { id: "hero", label: "Выбрать мага" },
       };
+    case "cursed_no_potions":
+      return {
+        title: "Зелье недоступно этому герою",
+        message: "Проклятые герои не могут покупать зелья.",
+        help: "Выберите другого героя или другой товар.",
+        refresh: "adventurers",
+        action: { id: "hero", label: "Выбрать героя" },
+      };
     case "not_enough_gold":
       return {
         title: "Недостаточно золота",

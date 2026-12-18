@@ -54,7 +54,7 @@ function releaseModel(model: Object3D) {
 function rig(model: Object3D, name: string) {
   const node = model.getObjectByName(name);
   if (!node) throw new Error("Missing portrait rig");
-  return { node, rest: node.quaternion.clone(), y: node.position.y, scaleY: node.scale.y };
+  return { node, rest: node.quaternion.clone(), y: node.position.y, z: node.position.z };
 }
 
 // Merge only compatible opaque parts sharing a rigid joint and a material.
@@ -255,7 +255,8 @@ export async function makeInnkeeper({
       const lookPitch = -y * 0.12 - flightPitch * 0.24;
       gazeYaw = damp(gazeYaw, lookYaw, 18, step);
       gazePitch = damp(gazePitch, lookPitch, 16, step);
-      gaze.node.scale.y = gaze.scaleY * (1 - 0.56 * blink);
+      // Recess the globe behind the copper orbital rim during a blink.
+      gaze.node.position.z = gaze.z - 0.23 * blink;
       turn(gaze, gazePitch, gazeYaw);
       // Stop after subpixel motion, not after summing many small per-joint
       // errors. A settled portrait shouldn't reserve even periodic GPU work.

@@ -1,6 +1,6 @@
 # Raw Git-based Coolify Compose. Resolve builds from the repository root.
-# Uses only the existing private PostgreSQL instance; there is no DB service,
-# published port, volume ownership change, seed, or migration allowance.
+# Uses the existing private PostgreSQL instance. The API applies pending schema
+# changes at startup with the connection role, and demo seeding is disabled.
 services:
   api:
     build:

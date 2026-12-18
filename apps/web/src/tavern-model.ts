@@ -3,7 +3,7 @@ import { describeTavernError, type TavernErrorInfo } from "./tavern-errors";
 
 type CharacterClass = "fighter" | "wizard" | "rogue";
 export type Category = "potion" | "scroll" | "gear";
-export type Hero = { id: number; name: string; character_class: CharacterClass; gold_pieces: number };
+export type Hero = { id: number; name: string; character_class: CharacterClass; gold_pieces: number; is_cursed: boolean };
 export type Item = { id: number; name: string; category: Category; price_gp: number; stock: number };
 export type Lists = { adventurers: Hero[]; menu: Item[] };
 export type OrderReceipt = { id: number; status: "paid"; adventurer_id: number; item_id: number; quantity: number; total_gp: number };
@@ -56,6 +56,7 @@ export async function getList<K extends keyof Lists>(path: K, context?: TraceCon
 export function orderPrecheck({ hero, item, units, estimated }: { hero?: Hero; item?: Item; units: number | null; estimated: bigint | null }): Issue | null {
   if (!hero) return { title: "Нужен покупатель", message: "Выберите героя." };
   if (!item) return { title: "Нужен товар", message: "Выберите товар на складе." };
+  if (item.category === "potion" && hero.is_cursed) return describeTavernError("cursed_no_potions");
   if (!units) return { title: "Проверьте количество", field: "quantity", message: "Введите целое количество от 1." };
   if (units > item.stock) return {
     title: "Мало товара",

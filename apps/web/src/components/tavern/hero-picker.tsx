@@ -36,7 +36,10 @@ export function HeroPicker({ hero, heroes, heroId, loading, locked, onChange }: 
           <span className="guest-mark" data-character={hero?.character_class}><ClassMark character={hero?.character_class} /></span>
           <div className="guest-identity">
             <strong title={name}>{name}</strong>
-            <span className="hero-class" data-character={hero?.character_class}>{character}</span>
+            <div className="hero-details">
+              <span className="hero-class" data-character={hero?.character_class}>{character}</span>
+              {hero?.is_cursed ? <span className="hero-curse">Проклят</span> : null}
+            </div>
           </div>
           <svg className="guest-chevron" viewBox="0 0 16 16" width="15" height="15" fill="none"
             stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -47,7 +50,7 @@ export function HeroPicker({ hero, heroes, heroId, loading, locked, onChange }: 
           disabled={locked || heroes.length === 0} onChange={(event) => onChange(event.target.value)}>
           {!heroes.length && <option value="">{loading ? "Загрузка…" : "Нет героев"}</option>}
           {heroes.map(row => (
-            <option key={row.id} value={row.id}>{row.name} · {classes[row.character_class] || row.character_class}</option>
+            <option key={row.id} value={row.id}>{row.name} · {classes[row.character_class] || row.character_class}{row.is_cursed ? " · Проклят" : ""}</option>
           ))}
         </select>
       </div>

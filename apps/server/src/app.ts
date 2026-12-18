@@ -106,7 +106,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
     try {
       // Check the required columns/permissions without reading ledger rows.
       await measurePg(c, "pg.health", () => db.execute(sql`
-        SELECT (SELECT ROW(id, name, character_class, gold_pieces) FROM adventurers LIMIT 0),
+        SELECT (SELECT ROW(id, name, character_class, gold_pieces, is_cursed) FROM adventurers LIMIT 0),
                (SELECT ROW(id, name, category, price_gp, stock) FROM items LIMIT 0),
                (SELECT ROW(id, adventurer_id, item_id, quantity, total_gp, status, created_at) FROM orders LIMIT 0),
                (SELECT ROW(id, adventurer_id, gold_earned, created_at) FROM loot LIMIT 0),
@@ -131,6 +131,7 @@ export function createApp(db: Database, { publicOrigin, demoResetEnabled = false
     const rows = await measurePg(c, "pg.adventurers.list", () => db.select().from(adventurers).orderBy(asc(adventurers.id)));
     return c.json(rows.map((hero) => ({
       id: hero.id, name: hero.name, character_class: hero.characterClass, gold_pieces: asSafeNumber(hero.goldPieces),
+      is_cursed: hero.isCursed,
     })));
   });
 

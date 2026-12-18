@@ -37,7 +37,7 @@ export const dbOperations = {
   "pg.reset.items.read": "Проверка товаров перед сбросом",
   "pg.reset.orders.clear": "Очистка истории покупок",
   "pg.reset.loot.clear": "Очистка истории сдачи лута",
-  "pg.reset.adventurers.restore": "Восстановление исходных балансов",
+  "pg.reset.adventurers.restore": "Восстановление исходных балансов и проклятий",
   "pg.reset.items.restore": "Восстановление исходных остатков",
   "pg.reset.receipts.stale": "Пометка прежних ключей как устаревших",
 } as const;
@@ -50,6 +50,7 @@ export const flowResults = {
   idempotent_replay: "Возвращён сохранённый результат",
   out_of_stock: "На складе не хватает товара",
   cannot_read_magic: "Свиток доступен только магу",
+  cursed_no_potions: "Проклятый герой не может купить зелье",
   not_enough_gold: "Не хватает золота",
   idempotency_key_reused: "Этот ключ уже использован для другого запроса",
   stale_idempotency_key: "Ключ устарел после сброса демо",

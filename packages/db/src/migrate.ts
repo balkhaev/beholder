@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { createDb, type Database } from "./index";
 
 const shapes = {
-  adventurers: { id: "integer", name: "character varying", character_class: "character varying", gold_pieces: "bigint" },
+  adventurers: { id: "integer", name: "character varying", character_class: "character varying", gold_pieces: "bigint", is_cursed: "boolean" },
   items: { id: "integer", name: "character varying", category: "character varying", price_gp: "bigint", stock: "bigint" },
   orders: { id: "integer", adventurer_id: "integer", item_id: "integer", quantity: "bigint", total_gp: "bigint", status: "character varying", created_at: "timestamp with time zone" },
   loot: { id: "integer", adventurer_id: "integer", gold_earned: "bigint", created_at: "timestamp with time zone" },
@@ -29,14 +29,18 @@ type Column = {
   table_name: string; column_name: string; data_type: string;
   is_nullable: string; identity_generation: string | null;
   character_maximum_length: number | null;
+  column_default: string | null;
 };
 
 export async function migrate(db: Database, requireExisting = false) {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('beholder.tavern.schema'))`);
+    const addCurseColumn = async () => {
+      await tx.execute(sql.raw(await readFile(new URL("./migrations/0002_adventurer_curse.sql", import.meta.url), "utf8")));
+    };
     const scope = sql`('adventurers', 'items', 'orders', 'loot', 'idempotency_records')`;
     const columns = await tx.execute<Column>(sql`
-      SELECT table_name, column_name, data_type, is_nullable, identity_generation, character_maximum_length
+      SELECT table_name, column_name, data_type, is_nullable, identity_generation, character_maximum_length, column_default
         FROM information_schema.columns
        WHERE table_schema = current_schema() AND table_name IN ${scope}
     `);
@@ -44,20 +48,23 @@ export async function migrate(db: Database, requireExisting = false) {
     if (columns.rows.length === 0) {
       if (requireExisting) throw new Error("Existing Beholder schema required; refusing to initialize a database.");
       await tx.execute(sql.raw(await readFile(new URL("./migrations/0001_tavern.sql", import.meta.url), "utf8")));
+      await addCurseColumn();
       return "initialized" as const;
     }
 
-    // An existing tavern database is a baseline, not a target for DDL.
-    // Identify columns, generated identities, keys and validated invariants
-    // before allowing the new runtime to adopt it.
+    // Verify the existing ledger before applying the additive migration.
     const allColumns = new Map(columns.rows.map((row) => [`${row.table_name}.${row.column_name}`, row]));
+    const curseColumn = "adventurers.is_cursed";
+    const needsCurseColumn = !allColumns.has(curseColumn);
     for (const [table, shape] of Object.entries(shapes)) {
       for (const [column, dataType] of Object.entries(shape)) {
         const name = `${table}.${column}`;
+        if (name === curseColumn && needsCurseColumn) continue;
         const row = allColumns.get(name);
         const nullable = table === "idempotency_records" && ["status_code", "response_body"].includes(column);
         if (!row || row.data_type !== dataType || row.is_nullable !== (nullable ? "YES" : "NO")
           || (column === "id" && row.identity_generation !== "BY DEFAULT")
+          || (name === curseColumn && row.column_default !== "false")
           || (dataType === "character varying" && row.character_maximum_length !== varcharLengths[name])) {
           throw new Error(`Incompatible Beholder schema at ${name}; no schema changes made.`);
         }
@@ -94,6 +101,10 @@ export async function migrate(db: Database, requireExisting = false) {
       }
     }
 
+    if (needsCurseColumn) {
+      await addCurseColumn();
+      return "upgraded" as const;
+    }
     return "verified" as const;
   });
 }

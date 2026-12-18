@@ -95,9 +95,12 @@ export async function purchase(tx: Transaction, input: OrderInput, observe = thr
   const [item] = await observe("pg.item.lock", () => tx.select().from(items).where(eq(items.id, input.item_id)).for("update"));
   const quantity = BigInt(input.quantity);
   if (!item) return failed(404, "item_not_found", "This item does not exist.");
-  if (item.stock < quantity) return failed(409, "out_of_stock", "There is not enough stock to fill this order.");
 
   const [hero] = await observe("pg.adventurer.lock", () => tx.select().from(adventurers).where(eq(adventurers.id, input.adventurer_id)).for("update"));
+  if (item.category === "potion" && hero?.isCursed) {
+    return failed(403, "cursed_no_potions", "Cursed adventurers cannot buy potions.");
+  }
+  if (item.stock < quantity) return failed(409, "out_of_stock", "There is not enough stock to fill this order.");
   if (!hero) return failed(404, "adventurer_not_found", "This adventurer does not exist.");
   if (item.category === "scroll" && hero.characterClass !== "wizard") {
     return failed(403, "cannot_read_magic", "Only wizards may buy scrolls.");
@@ -158,7 +161,8 @@ export async function resetDemo(tx: Transaction, input: DemoResetInput, observe 
   await observe("pg.reset.orders.clear", () => tx.delete(orders));
   await observe("pg.reset.loot.clear", () => tx.delete(loot));
   for (const hero of DEMO_ADVENTURERS) {
-    await observe("pg.reset.adventurers.restore", () => tx.update(adventurers).set({ goldPieces: hero.goldPieces }).where(eq(adventurers.id, hero.id)));
+    await observe("pg.reset.adventurers.restore", () => tx.update(adventurers)
+      .set({ goldPieces: hero.goldPieces, isCursed: hero.isCursed }).where(eq(adventurers.id, hero.id)));
   }
   for (const item of DEMO_ITEMS) {
     await observe("pg.reset.items.restore", () => tx.update(items).set({ stock: item.stock }).where(eq(items.id, item.id)));

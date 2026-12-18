@@ -5,7 +5,7 @@ interactive spec at `/docs` and machine-readable spec at `/openapi.json`.
 
 | Request | Successful response |
 | --- | --- |
-| `GET /api/v1/adventurers` | `200 [{id, name, character_class, gold_pieces}]` |
+| `GET /api/v1/adventurers` | `200 [{id, name, character_class, gold_pieces, is_cursed}]` |
 | `GET /api/v1/menu` | `200 [{id, name, category, price_gp, stock}]`, only `stock > 0` |
 | `POST /api/v1/orders` with `{idempotency_key, adventurer_id, item_id, quantity}` | `201 {id, status:"paid", adventurer_id, item_id, quantity, total_gp}` |
 | `POST /api/v1/adventurers/{adventurer_id}/loot` with `{idempotency_key, gold_earned}` | `200 {id, adventurer_id, gold_earned, gold_pieces}` |
@@ -32,7 +32,9 @@ saved receipt is returned. Validation failures (`422`) and oversized
 requests (`413`) do not claim a key.
 
 Business errors have shape `{"error":"code","message":"human-readable text"}`.
-For an order, stock is checked first (`409 out_of_stock`), then scroll
+The hero's `is_cursed` value is a boolean and defaults to `false`. A cursed
+hero's potion order returns `403 cursed_no_potions` with no debit, stock change,
+or paid order. For other orders, stock is checked first (`409 out_of_stock`), then scroll
 eligibility (`403 cannot_read_magic`), then the price and the balance
 (`400 not_enough_gold`). Missing resources are `404`. Deposits larger
 than the supported integer balance return `400 balance_limit_exceeded`.
@@ -43,7 +45,7 @@ discount, 2 cost 14 gp.
 Demo reset requires `BEHOLDER_DEMO_RESET=1`. Production Compose defaults to
 disabled; opt in only on a dedicated, authenticated demo. With the exact
 seeded heroes and inventory identities/classes/prices, reset restores
-balances and stock and clears order and loot history in one transaction.
+balances, curse flags and stock and clears order and loot history in one transaction.
 Custom hero or item data blocks it (`409 demo_reset_not_pristine`).
 Existing idempotency keys remain reserved; old operations and earlier resets
 return `409 stale_idempotency_key` for their original requests. Repeating the

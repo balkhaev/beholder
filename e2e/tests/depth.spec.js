@@ -168,6 +168,53 @@ test("actual WebGL pixels reveal opposite three-quarter views rather than a movi
   }).toPass({ timeout: 2400, intervals: [100] });
 });
 
+test("the central eyeball is spherical with gold pigment around its sides", async ({ request }) => {
+  const response = await request.get("/beholder/mascot.glb");
+  await expect(response).toBeOK();
+  const asset = await response.body();
+  const jsonEnd = 20 + asset.readUInt32LE(12);
+  const gltf = JSON.parse(asset.toString("utf8", 20, jsonEnd));
+  const index = gltf.nodes.findIndex(node => node.name === "Central lantern eye · spherical amber eyeball");
+  expect(index).toBeGreaterThanOrEqual(0);
+  const eye = gltf.nodes[index];
+  const { attributes } = gltf.meshes[eye.mesh].primitives[0];
+  const scale = [1, 1, 1];
+  for (let child = index; child >= 0;) {
+    const node = gltf.nodes[child];
+    for (let axis = 0; axis < 3; axis++) scale[axis] *= node.scale?.[axis] ?? 1;
+    child = gltf.nodes.findIndex(parent => parent.children?.includes(child));
+  }
+
+  function vectors(id) {
+    const accessor = gltf.accessors[id];
+    const view = gltf.bufferViews[accessor.bufferView];
+    expect(accessor.componentType).toBe(5126);
+    expect(accessor.type).toBe("VEC3");
+    const start = jsonEnd + 8 + (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    return Array.from({ length: accessor.count }, (_, i) =>
+      [0, 1, 2].map(axis => asset.readFloatLE(start + i * (view.byteStride ?? 12) + axis * 4)));
+  }
+
+  const positions = vectors(attributes.POSITION);
+  const colors = vectors(attributes.COLOR_0);
+  expect(colors).toHaveLength(positions.length);
+  const world = positions.map(point => point.map((value, axis) => value * scale[axis]));
+  const radii = world.map(point => Math.hypot(...point));
+  const radius = Math.max(...radii);
+  expect(radius).toBeCloseTo(0.0558, 4);
+  expect(radius - Math.min(...radii)).toBeLessThan(radius * 1e-5);
+  for (let axis = 0; axis < 3; axis++) {
+    const values = world.map(point => point[axis]);
+    expect(Math.max(...values) - Math.min(...values)).toBeCloseTo(2 * radius, 6);
+  }
+
+  const sidePigment = colors.filter((_, i) => world[i][2] <= radius * 0.6);
+  expect(sidePigment.length).toBeGreaterThan(colors.length / 2);
+  expect(sidePigment.every(([r, g, b]) => r > 0.35 && r > g && g > b)).toBe(true);
+  expect(gltf.nodes.some(node =>
+    node.children?.some(child => gltf.nodes[child].name === "Central lantern eye · sclera and shadow cup"))).toBe(false);
+});
+
 test("blocked WebGL keeps the visible WebP at its anchor and never requests or animates a model", async ({ page }) => {
   const downloads = [];
   page.on("request", r => { if (new URL(r.url()).pathname === "/beholder/mascot.glb") downloads.push(r.url()); });

@@ -22,7 +22,7 @@ export type LedgerObserver = Readonly<{
 
 const resultCodes = new Set([
   "ok", "paid", "loot_applied", "reset", "idempotent_replay",
-  "out_of_stock", "cannot_read_magic", "not_enough_gold", "idempotency_key_reused",
+  "out_of_stock", "cannot_read_magic", "cursed_no_potions", "not_enough_gold", "idempotency_key_reused",
   "stale_idempotency_key", "item_not_found", "adventurer_not_found", "balance_limit_exceeded",
   "demo_reset_disabled", "demo_reset_not_pristine", "invalid_request", "unsupported_media_type",
   "forbidden_origin", "request_too_large", "temporarily_unavailable", "internal_error", "not_found",

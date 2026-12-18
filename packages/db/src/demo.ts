@@ -1,8 +1,8 @@
 /** Canonical fixtures used to initialize or explicitly reset a demo ledger. */
 export const DEMO_ADVENTURERS = [
-  { id: 1, name: "Бран", characterClass: "fighter", goldPieces: 100n },
-  { id: 2, name: "Лира", characterClass: "wizard", goldPieces: 120n },
-  { id: 3, name: "Финн", characterClass: "rogue", goldPieces: 70n },
+  { id: 1, name: "Бран", characterClass: "fighter", goldPieces: 100n, isCursed: false },
+  { id: 2, name: "Лира", characterClass: "wizard", goldPieces: 120n, isCursed: false },
+  { id: 3, name: "Финн", characterClass: "rogue", goldPieces: 70n, isCursed: true },
 ] as const;
 
 export const DEMO_ITEMS = [

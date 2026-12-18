@@ -102,6 +102,54 @@ test("неверный класс в показанных данных не от
   expect(await rows(request, MENU)).toContainEqual(scroll);
 });
 
+test("у проклятого Плута видна отметка, зелье заблокировано, факел доступен", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { hero, menu } = await serve(page, request, "rogue");
+  const potion = menu.find((row) => row.category === "potion");
+  const torch = menu.find((row) => row.category === "gear");
+  const fighter = (await rows(request, HEROES)).find((row) => row.character_class === "fighter");
+  const writes = observeWrites(page);
+  const buy = page.getByTestId("order-submit");
+  const badge = page.getByText("Проклят", { exact: true });
+
+  expect(hero.is_cursed).toBe(true);
+  await expect(badge).toBeVisible();
+  await order(page, potion, 1);
+  await expect(buy).toBeDisabled();
+  await expect(page.getByTestId("order-validation")).toContainText("Проклятые герои не могут покупать зелья");
+  await page.getByTestId("hero-select").selectOption(String(fighter.id));
+  await expect(badge).not.toBeVisible();
+  await expect(buy).toBeEnabled();
+  await page.getByTestId("hero-select").selectOption(String(hero.id));
+  await expect(badge).toBeVisible();
+  await expect(buy).toBeDisabled();
+  await order(page, torch, 1);
+  await expect(buy).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+test("отказ в покупке зелья обновляет отметку и блокирует повторную оплату", async ({ page, request }) => {
+  let stale = true;
+  await changeShownHeroes(page, (rows) => stale
+    ? rows.map((row) => row.character_class === "rogue" ? { ...row, is_cursed: false } : row)
+    : rows);
+  const { hero, menu } = await serve(page, request, "rogue");
+  const potion = menu.find((row) => row.category === "potion");
+  await order(page, potion, 1);
+  await expect(page.getByTestId("order-submit")).toBeEnabled();
+
+  stale = false;
+  const response = await submit(page);
+  expect(response.status()).toBe(403);
+  expect(await response.json()).toMatchObject({ error: "cursed_no_potions" });
+  await expect(page.getByTestId("order-notice").getByRole("alert")).toContainText("Проклятые герои не могут покупать зелья");
+  await expect(page.getByText("Проклят", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("order-submit")).toBeDisabled();
+  await expect(entries(page, "order")).toHaveCount(0);
+  expect(await rows(request, HEROES)).toContainEqual(hero);
+  expect(await rows(request, MENU)).toContainEqual(potion);
+});
+
 // Let PostgreSQL commit, then drop the first response before it reaches the page.
 // The retry and any subsequent operations also hit the real API.
 async function dropFirstReply(page, path, status, { first, repeat } = {}) {
@@ -121,7 +169,7 @@ async function dropFirstReply(page, path, status, { first, repeat } = {}) {
 }
 
 test("после потери чека повтор возвращает одну покупку и одно списание", async ({ page, request }) => {
-  const { hero, menu } = await serve(page, request, "rogue");
+  const { hero, menu } = await serve(page, request, "fighter");
   const potion = menu.find((row) => row.category === "potion");
   const gate = requestGate();
   const payloads = await dropFirstReply(page, ORDERS, 201, { repeat: gate });
@@ -461,7 +509,7 @@ test("тайм-аут после записи на сервере оставля
     };
   });
 
-  const { hero, menu } = await serve(page, request, "rogue");
+  const { hero, menu } = await serve(page, request, "fighter");
   const potion = menu.find((row) => row.category === "potion");
   const payloads = [];
   let release;

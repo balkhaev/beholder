@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { createDb, type Database } from "@beholder/db";
 import { migrate } from "@beholder/db/migrate";
@@ -54,6 +55,13 @@ async function setup(t: TestContext, initialize = true) {
   return { db, app: createApp(db) };
 }
 
+async function setupLegacy(t: TestContext) {
+  const setupResult = await setup(t, false);
+  const baseline = await readFile(new URL("../../../packages/db/src/migrations/0001_tavern.sql", import.meta.url), "utf8");
+  await setupResult.db.execute(sql.raw(baseline));
+  return setupResult;
+}
+
 async function assertGold(db: Database, heroId: number, amount: bigint) {
   const [hero] = await db.select().from(adventurers).where(eq(adventurers.id, heroId));
   assert.equal(hero?.goldPieces, amount);
@@ -89,6 +97,7 @@ test("readiness detects missing schema; production mode cannot initialize; fresh
   await assert.rejects(migrate(db, true), /Existing Beholder schema required/);
   assert.equal(await migrate(db), "initialized");
   assert.equal(await migrate(db, true), "verified");
+  assert.equal(await db.$count(adventurers), 0);
   await seed(db);
   assert.equal((await app.request("/healthz")).status, 200);
   assert.equal((await app.request("/openapi.json")).status, 200);
@@ -103,9 +112,95 @@ test("readiness detects missing schema; production mode cannot initialize; fresh
   await assertStock(db, 1, 11n);
 });
 
+test("legacy upgrade curses only Finn and preserves the ledger on upgrade and restart", async (t) => {
+  const { db, app } = await setupLegacy(t);
+  await db.execute(sql`
+    INSERT INTO adventurers (id, name, character_class, gold_pieces)
+    VALUES (1, 'Бран', 'fighter', 91), (2, 'Лира', 'wizard', 120), (3, 'Финн', 'rogue', 42);
+    INSERT INTO items (id, name, category, price_gp, stock) VALUES (3, 'Факел', 'gear', 3, 0);
+    INSERT INTO orders (adventurer_id, item_id, quantity, total_gp) VALUES (3, 3, 1, 3);
+    INSERT INTO loot (adventurer_id, gold_earned) VALUES (3, 5);
+    INSERT INTO idempotency_records (key, fingerprint, status_code, response_body)
+    VALUES ('legacy-order', 'legacy-fingerprint', 201, '{"id":1,"status":"paid"}');
+  `);
+  const ledger = async () => ({
+    stock: await db.select().from(items),
+    orders: await db.select().from(orders),
+    loot: await db.select().from(loot),
+    receipts: await db.select().from(idempotencyRecords),
+  });
+  const before = await ledger();
+
+  assert.equal((await app.request("/healthz")).status, 503);
+  assert.equal(await migrate(db, true), "upgraded");
+  assert.equal((await app.request("/healthz")).status, 200);
+  assert.deepEqual(await (await app.request(heroPath)).json(), [
+    { id: 1, name: "Бран", character_class: "fighter", gold_pieces: 91, is_cursed: false },
+    { id: 2, name: "Лира", character_class: "wizard", gold_pieces: 120, is_cursed: false },
+    { id: 3, name: "Финн", character_class: "rogue", gold_pieces: 42, is_cursed: true },
+  ]);
+  assert.deepEqual(await ledger(), before);
+
+  await db.update(adventurers).set({ isCursed: false }).where(eq(adventurers.id, 3));
+  const [newHero] = await db.insert(adventurers)
+    .values({ name: "New guest", characterClass: "fighter", goldPieces: 5n })
+    .returning();
+  assert.equal(newHero?.isCursed, false);
+  const heroesBeforeRestart = await (await app.request(heroPath)).json();
+  assert.equal(await migrate(db, true), "verified");
+  assert.deepEqual(await (await app.request(heroPath)).json(), heroesBeforeRestart);
+  assert.deepEqual(await ledger(), before);
+});
+
+test("legacy upgrade requires both Finn's ID and name and creates no hero", async (t) => {
+  const { db, app } = await setupLegacy(t);
+  await db.execute(sql`
+    INSERT INTO adventurers (id, name, character_class, gold_pieces)
+    VALUES (3, 'Другой герой', 'rogue', 20), (4, 'Финн', 'rogue', 30)
+  `);
+  assert.equal(await migrate(db, true), "upgraded");
+  assert.deepEqual(await (await app.request(heroPath)).json(), [
+    { id: 3, name: "Другой герой", character_class: "rogue", gold_pieces: 20, is_cursed: false },
+    { id: 4, name: "Финн", character_class: "rogue", gold_pieces: 30, is_cursed: false },
+  ]);
+});
+
+test("a cursed adventurer pays for gear; potion denial is side-effect-free and replays", async (t) => {
+  const { db, app } = await setup(t);
+  const heroes = await (await app.request(heroPath)).json() as Array<{ id: number; is_cursed: boolean }>;
+  assert.deepEqual(heroes.map(({ is_cursed }) => is_cursed), [false, false, true]);
+  const hero = heroes[2]!;
+
+  const torch = await post(app, orderPath, requestOrder("torch", hero.id, 3));
+  assert.equal(torch.status, 201);
+  assert.deepEqual(await torch.json(), { id: 1, status: "paid", adventurer_id: hero.id, item_id: 3, quantity: 1, total_gp: 3 });
+  await assertGold(db, hero.id, 67n);
+  await assertStock(db, 3, 0n);
+
+  const potion = requestOrder("potion", hero.id);
+  const rejected = await post(app, orderPath, potion);
+  const flow = responseFlow(rejected);
+  assert.equal(flow.result, "cursed_no_potions");
+  assert.deepEqual(operations(flow), ["pg.transaction", "pg.receipt.claim", "pg.item.lock", "pg.adventurer.lock", "pg.receipt.store"]);
+  await assertError(rejected.clone(), 403, "cursed_no_potions");
+  await assertError(await post(app, orderPath, requestOrder("too-many-potions", hero.id, 1, 13)), 403, "cursed_no_potions");
+  await assertGold(db, hero.id, 67n);
+  await assertStock(db, 1, 12n);
+  assert.equal(await db.$count(orders), 1);
+
+  await db.update(adventurers).set({ isCursed: false }).where(eq(adventurers.id, hero.id));
+  const replay = await post(app, orderPath, potion);
+  assert.equal(replay.status, 403);
+  assert.deepEqual(await replay.json(), await rejected.json());
+  await assertGold(db, hero.id, 67n);
+  await assertStock(db, 1, 12n);
+  assert.equal(await db.$count(orders), 1);
+  assert.equal((await post(app, orderPath, requestOrder("potion-after-curse", hero.id))).status, 201);
+});
+
 test("paid discounted order; deterministic errors occur in stock, class, wallet order", async (t) => {
   const { db, app } = await setup(t);
-  await db.update(adventurers).set({ goldPieces: 5n }).where(eq(adventurers.id, 3));
+  await db.update(adventurers).set({ goldPieces: 5n, isCursed: false }).where(eq(adventurers.id, 3));
   await assertError(await post(app, orderPath, requestOrder("stock", 3, 2, 6)), 409, "out_of_stock");
   await assertError(await post(app, orderPath, requestOrder("class", 3, 2)), 403, "cannot_read_magic");
   await assertError(await post(app, orderPath, requestOrder("wallet", 3, 1)), 400, "not_enough_gold");
@@ -187,7 +282,7 @@ test("last item and same-hero wallets cannot be overdrawn by concurrent requests
   const liveMenu = await (await app.request("/api/v1/menu")).json() as Array<{ id: number }>;
   assert.equal(liveMenu.some((i) => i.id === 3), false);
 
-  await db.update(adventurers).set({ goldPieces: 10n }).where(eq(adventurers.id, 3));
+  await db.update(adventurers).set({ goldPieces: 10n, isCursed: false }).where(eq(adventurers.id, 3));
   await db.update(items).set({ stock: 1n, priceGp: 7n }).where(eq(items.id, 3));
   const walletRace = await Promise.all([
     post(app, orderPath, requestOrder("wallet-1", 3, 1)),
@@ -336,7 +431,7 @@ test("reset is disabled by default and requires confirmation, JSON and same orig
   assert.equal(await db.$count(idempotencyRecords), 0);
 });
 
-test("reset restores exact seed balances and stock, clears both ledgers and prevents old writes from replaying", async (t) => {
+test("reset restores seed balances, curse flags and stock and prevents old writes from replaying", async (t) => {
   const { db } = await setup(t);
   const app = createApp(db, { demoResetEnabled: true });
   const buy = requestOrder("old-order", 1, 1, 3);
@@ -346,6 +441,7 @@ test("reset restores exact seed balances and stock, clears both ledgers and prev
   assert.equal((await deposit(app, 1, "old-loot", 5)).status, 200);
   await assertGold(db, 1, 86n);
   await assertStock(db, 1, 9n);
+  await db.update(adventurers).set({ isCursed: false }).where(eq(adventurers.id, 3));
 
   const first = await sendReset(app, "first-reset");
   assert.equal(first.status, 200);
@@ -354,6 +450,7 @@ test("reset restores exact seed balances and stock, clears both ledgers and prev
   await assertGold(db, 1, 100n);
   await assertGold(db, 2, 120n);
   await assertGold(db, 3, 70n);
+  await assertError(await post(app, orderPath, requestOrder("reset-curse", 3)), 403, "cursed_no_potions");
   await assertStock(db, 1, 12n);
   await assertStock(db, 2, 5n);
   await assertStock(db, 3, 1n);

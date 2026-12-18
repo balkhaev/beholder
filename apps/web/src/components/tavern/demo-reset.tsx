@@ -79,7 +79,7 @@ export function DemoReset({ reset, disabled, recoveryTarget }: {
         }}>
         <h2 id="demo-reset-heading">Сбросить демо?</h2>
         <p id="demo-reset-description">
-          Для всех посетителей вернутся исходные балансы героев и остатки товаров.
+          Для всех посетителей вернутся исходные балансы, отметки проклятия и остатки товаров.
           История покупок и сдачи лута будет очищена.
         </p>
         {dialogOpen && reset.pending && reset.notice && (

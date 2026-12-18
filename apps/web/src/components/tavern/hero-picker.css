@@ -55,6 +55,16 @@
 .hero-class { color: #efd0ab; font-size: .73rem; font-weight: 640; }
 .hero-class[data-character="wizard"] { color: #f0cef6; }
 .hero-class[data-character="rogue"] { color: #d3ecb6; }
+.hero-details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.hero-curse {
+  padding: 0 4px;
+  border: 1px solid #d59bba;
+  border-radius: 4px;
+  color: #ffd5eb;
+  background: #593047;
+  font-size: .73rem;
+  font-weight: 640;
+}
 .guest-chevron { color: #f1cf9d; }
 .balance {
   min-width: 0;
